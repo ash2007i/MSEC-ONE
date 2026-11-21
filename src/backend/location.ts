@@ -1,4 +1,6 @@
 import { requireAuthenticatedUser, supabase } from './supabase';
+import { Capacitor } from '@capacitor/core';
+import { Geolocation } from '@capacitor/geolocation';
 
 export interface LiveLocationProfile {
   user_id: string;
@@ -20,10 +22,33 @@ export interface LiveLocationRecord {
   profile?: LiveLocationProfile | null;
 }
 
-export function getDeviceCoordinates(): Promise<{
+export async function getDeviceCoordinates(): Promise<{
   latitude: number;
   longitude: number;
 }> {
+  if (Capacitor.isNativePlatform()) {
+    const perms = await Geolocation.checkPermissions();
+    if (perms.location !== 'granted' && perms.coarseLocation !== 'granted') {
+      const requested = await Geolocation.requestPermissions();
+      if (
+        requested.location !== 'granted' &&
+        requested.coarseLocation !== 'granted'
+      ) {
+        throw new Error('Location permission denied.');
+      }
+    }
+
+    const pos = await Geolocation.getCurrentPosition({
+      enableHighAccuracy: true,
+      timeout: 10000,
+    });
+
+    return {
+      latitude: pos.coords.latitude,
+      longitude: pos.coords.longitude,
+    };
+  }
+
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) {
       reject(new Error('Geolocation is not supported on this device.'));
@@ -37,7 +62,7 @@ export function getDeviceCoordinates(): Promise<{
           longitude: pos.coords.longitude,
         }),
       (err) => reject(new Error(err.message || 'Location permission denied.')),
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
     );
   });
 }

@@ -10,6 +10,8 @@
     "format": "oxfmt"
   },
   "dependencies": {
+    "@capacitor/core": "^8.6.2",
+    "@capacitor/geolocation": "^8.2.5",
     "@emoji-mart/data": "^1.2.1",
     "@supabase/supabase-js": "^2.119.2",
     "qrcode-generator": "^1.5.2",
@@ -17,6 +19,8 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/cli": "^8.6.2",
     "@tailwindcss/vite": "^4.0.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
