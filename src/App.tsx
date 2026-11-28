@@ -12,8 +12,7 @@ import {
 import feedNavLogo from "./assets/msgi-feed-nav.png";
 import { AuthFlow } from "./auth/AuthFlow";
 import { requireVerified, type MembershipSession } from "./auth/model";
-import { createMessagingStore, type MessagingStore } from "./messaging/model";
-import { CommunityFeed, feedPostExists } from "./feed/CommunityFeed";
+import { CommunityFeed } from "./feed/CommunityFeed";
 import { ForgotPassword } from "./network/ForgotPassword";
 import { SupportPage } from "./network/SupportPage";
 import { NotificationsPage } from "./network/NotificationsPage";
@@ -48,7 +47,11 @@ import {
   type SocialLinksDraft,
   type SocialPlatform,
 } from "./profile/socialLinks";
-import { ProfilePreview, ProfileUnavailable, socialPlatformIcons } from "./profile/ProfilePreview";
+import {
+  ProfilePreview,
+  ProfileUnavailable,
+  socialPlatformIcons,
+} from "./profile/ProfilePreview";
 import { createTranslator, localeFor, type Translator } from "./settings/i18n";
 import {
   buildProfileShareUrl,
@@ -66,14 +69,70 @@ import {
   type UserSettings,
 } from "./settings/model";
 import type { ReportablePerson, SettingsRoute } from "./settings/ui";
+import type { ActiveChatTarget } from "./messaging/Messaging";
+import { useAuth } from "./backend/AuthContext";
+import {
+  getUnreadNotificationCount,
+  subscribeToNotifications,
+} from "./backend/notifications";
+import { parsePasswordRecoveryUrl } from "./backend/passwordReset";
+import {
+  SUPABASE_RECOVERY_SESSION_TOKEN,
+  numericIdToUuid,
+  uuidToNumericId,
+} from "./backend/servicesAdapter";
+import {
+  getDepartments,
+  getProfileById,
+  listAlumniDirectory,
+  updateMyProfile,
+  type AcademicRecord,
+  type Department,
+  type Profile,
+} from "./backend/profile";
+import {
+  setLocationSharing,
+  subscribeToLiveLocations,
+  updateLiveLocationWithLabel,
+} from "./backend/location";
+import {
+  buildGoogleMapsDirectionsUrl,
+  getAlumniMapMarkers,
+  getDefaultMapCenter,
+  getDefaultMapZoom,
+  getGoogleMapsApiKey,
+  isGoogleMapsConfigured,
+  type AlumniMapMarker,
+  type Coordinates,
+} from "./backend/maps";
+import {
+  applyToOpportunity,
+  cancelEventRegistration,
+  createMentorshipRequest,
+  getEvents,
+  getMyEventRegistrations,
+  getOpportunities,
+  registerForEvent,
+  type AlumniEvent,
+  type Opportunity,
+} from "./backend/opportunities";
+import {
+  getInboxConversations,
+  getOrCreateDirectConversation,
+} from "./backend/messaging";
 
 const MessagingInbox = lazy(() =>
-  import("./messaging/Messaging").then((module) => ({ default: module.MessagingInbox })),
+  import("./messaging/Messaging").then((module) => ({
+    default: module.MessagingInbox,
+  })),
 );
 const ConversationScreen = lazy(() =>
-  import("./messaging/Messaging").then((module) => ({ default: module.ConversationScreen })),
+  import("./messaging/Messaging").then((module) => ({
+    default: module.ConversationScreen,
+  })),
 );
 const SettingsFlow = lazy(() => import("./settings/SettingsFlow"));
+const AdminScreen = lazy(() => import("./ui/AdminScreen"));
 
 type Screen = "home" | "directory" | "map" | "feed" | "inbox" | "profile";
 type Overlay =
@@ -85,14 +144,43 @@ type Overlay =
   | "settings"
   | "notifications"
   | "preview"
-  | "unavailable";
+  | "unavailable"
+  | "admin";
+
+type DirectoryPerson = {
+  id: number;
+  userId: string;
+  name: string;
+  dept: string;
+  departmentId: string | null;
+  year: string;
+  role: string;
+  company: string;
+  city: string;
+  institution: string;
+  headline: string;
+  bio: string;
+  verified: boolean;
+  linkedinUrl: string | null;
+  websiteUrl: string | null;
+  image: string;
+};
 
 /** Signed-out appearance fallback only; never authorizes access to the application. */
 const signedInAccount = createSampleAccount();
-const ownHeadline = "Building thoughtful tools for growing teams.";
+const defaultHeadline = "Building thoughtful tools for growing teams.";
+
+const INSTITUTION_NAMES: Record<string, string> = {
+  MSEC: "Meenakshi Sundararajan Engineering College",
+  MSSM: "Meenakshi Sundararajan School of Management",
+  MCW: "Meenakshi College for Women",
+};
 
 /** Adds this device as the current session; a fresh sign-in is also recorded as login activity. */
-function withCurrentSession(settings: UserSettings, recordLogin: boolean): UserSettings {
+function withCurrentSession(
+  settings: UserSettings,
+  recordLogin: boolean,
+): UserSettings {
   const session = createCurrentSession();
   const login: LoginEvent = {
     id: `login-${Date.now()}`,
@@ -106,7 +194,10 @@ function withCurrentSession(settings: UserSettings, recordLogin: boolean): UserS
     ...settings,
     security: {
       ...settings.security,
-      sessions: [session, ...settings.security.sessions.filter((item) => !item.current)],
+      sessions: [
+        session,
+        ...settings.security.sessions.filter((item) => !item.current),
+      ],
       loginActivity: recordLogin
         ? [login, ...settings.security.loginActivity].slice(0, 12)
         : settings.security.loginActivity,
@@ -122,103 +213,152 @@ function removeSharedProfileParam() {
 }
 
 const prefersDark = () =>
-  typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  typeof window !== "undefined" &&
+  Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
 
-const people = [
-  {
-    id: 1,
-    name: "Priya Raman",
-    dept: "Information Technology",
-    year: "2024",
-    role: "Software Engineer",
-    company: "Zoho",
-    city: "Chennai",
-    distance: "2.4 km",
-    image:
-      "https://images.unsplash.com/photo-1655249493799-9cee4fe983bb?auto=format&fit=crop&w=300&q=85",
-  },
-  {
-    id: 2,
-    name: "Karthik Raj",
-    dept: "Mechanical Engineering",
-    year: "2019",
-    role: "Program Manager",
-    company: "Royal Enfield",
-    city: "Chennai",
-    distance: "4.8 km",
-    image:
-      "https://images.unsplash.com/photo-1589386417686-0d34b5903d23?auto=format&fit=crop&w=300&q=85",
-  },
-  {
-    id: 3,
-    name: "Siddharth Menon",
-    dept: "Computer Science",
-    year: "2018",
-    role: "Engineering Lead",
-    company: "Infosys",
-    city: "Bengaluru",
-    distance: "—",
-    image:
-      "https://images.unsplash.com/photo-1737574821698-862e77f044c1?auto=format&fit=crop&w=300&q=85",
-  },
-  {
-    id: 4,
-    name: "Anjali Krishnan",
-    dept: "Electronics & Communication",
-    year: "2021",
-    role: "Product Designer",
-    company: "Intel",
-    city: "Bengaluru",
-    distance: "—",
-    image:
-      "https://images.unsplash.com/photo-1609371497456-3a55a205d5eb?auto=format&fit=crop&w=300&q=85",
-  },
-];
+function mapProfileToDirectoryPerson(
+  p: Profile & { academicRecords: AcademicRecord[] },
+): DirectoryPerson {
+  const primaryRec = p.academicRecords[0] ?? null;
+  const roleLabel =
+    p.job_title?.trim() ||
+    (p.role === "admin"
+      ? "Admin"
+      : p.role === "student"
+        ? "Student"
+        : "Alumni");
+
+  return {
+    id: uuidToNumericId(p.user_id),
+    userId: p.user_id,
+    name: p.full_name?.trim() || "MSGI Member",
+    dept:
+      primaryRec?.department?.name ||
+      primaryRec?.specialization ||
+      "MSGI Alumni",
+    departmentId: primaryRec?.department_id ?? null,
+    year: primaryRec?.graduation_year
+      ? String(primaryRec.graduation_year)
+      : "—",
+    role: roleLabel,
+    company: p.company?.trim() || "MSGI Network",
+    city: p.city?.trim() || "Chennai",
+    institution: p.institution_code?.trim() || "",
+    headline: p.headline?.trim() || "",
+    bio: p.bio?.trim() || "",
+    verified: Boolean(p.is_verified),
+    linkedinUrl: p.linkedin_url ?? null,
+    websiteUrl: p.website_url ?? null,
+    image: p.avatar_url || "",
+  };
+}
+
+function formatEventDateParts(iso: string): {
+  day: string;
+  month: string;
+  time: string;
+} {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return { day: "--", month: "TBD", time: "TBA" };
+  }
+  return {
+    day: parsed.toLocaleDateString("en-IN", { day: "2-digit" }),
+    month: parsed.toLocaleDateString("en-IN", { month: "short" }).toUpperCase(),
+    time: parsed.toLocaleTimeString("en-IN", {
+      hour: "numeric",
+      minute: "2-digit",
+    }),
+  };
+}
+
+function getTimeGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return "Good morning,";
+  if (hour < 17) return "Good afternoon,";
+  return "Good evening,";
+}
+
+let googleMapsScriptPromise: Promise<any> | null = null;
+function loadGoogleMapsApi(apiKey: string): Promise<any> {
+  const win = window as unknown as { google?: { maps?: any } };
+  if (win.google?.maps) return Promise.resolve(win.google.maps);
+  if (googleMapsScriptPromise) return googleMapsScriptPromise;
+
+  googleMapsScriptPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}`;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => {
+      const loaded = (window as unknown as { google?: { maps?: any } }).google
+        ?.maps;
+      if (loaded) resolve(loaded);
+      else reject(new Error("Google Maps API failed to initialize."));
+    };
+    script.onerror = () => {
+      googleMapsScriptPromise = null;
+      reject(new Error("Failed to load Google Maps script."));
+    };
+    document.head.appendChild(script);
+  });
+
+  return googleMapsScriptPromise;
+}
+
+let leafletPromise: Promise<any> | null = null;
+function loadLeafletApi(): Promise<any> {
+  const win = window as unknown as { L?: any };
+  if (win.L) return Promise.resolve(win.L);
+  if (leafletPromise) return leafletPromise;
+
+  leafletPromise = new Promise((resolve, reject) => {
+    if (!document.getElementById("leaflet-css")) {
+      const link = document.createElement("link");
+      link.id = "leaflet-css";
+      link.rel = "stylesheet";
+      link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+      document.head.appendChild(link);
+    }
+    const script = document.createElement("script");
+    script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+    script.async = true;
+    script.onload = () => {
+      const L = (window as unknown as { L?: any }).L;
+      if (L) resolve(L);
+      else reject(new Error("Leaflet failed to initialize."));
+    };
+    script.onerror = () => {
+      leafletPromise = null;
+      reject(new Error("Failed to load Leaflet map library."));
+    };
+    document.head.appendChild(script);
+  });
+
+  return leafletPromise;
+}
 
 const directoryInstitutions = [
   ["MSEC", "Meenakshi Sundararajan Engineering College (MSEC)"],
   ["MSSM", "Meenakshi Sundararajan School of Management (MSSM)"],
   ["MCW", "Meenakshi College for Women (MCW)"],
 ] as const;
+
 const graduationYears = Array.from(
   { length: new Date().getFullYear() - 2000 + 1 },
   (_, index) => String(2000 + index),
 );
 
-const conversations = [
-  {
-    ...people[0],
-    preview: "I can introduce you to our hiring team.",
-    time: "10:32",
-    unread: 2,
-    online: true,
-  },
-  {
-    ...people[1],
-    preview: "Shared an event: Chennai Alumni Circle",
-    time: "09:15",
-    unread: 0,
-    online: true,
-  },
-  {
-    ...people[2],
-    preview: "You: That works. See you there!",
-    time: "Yesterday",
-    unread: 0,
-    online: false,
-  },
-  { ...people[3], preview: "Could you review my portfolio?", time: "Mon", unread: 0, online: true },
-];
-
-
 function BottomNav({
   screen,
   setScreen,
   t,
+  inboxUnread,
 }: {
   screen: Screen;
   setScreen: (s: Screen) => void;
   t: Translator;
+  inboxUnread: number;
 }) {
   const items: { key: Screen; icon: IconName; label: string }[] = [
     { key: "home", icon: "home", label: t("nav.home") },
@@ -239,11 +379,16 @@ function BottomNav({
         >
           <span className="nav-icon">
             {item.key === "feed" ? (
-              <img className="feed-nav-logo" src={feedNavLogo} alt="" aria-hidden />
+              <img
+                className="feed-nav-logo"
+                src={feedNavLogo}
+                alt=""
+                aria-hidden
+              />
             ) : (
               <Icon name={item.icon} size={25} />
             )}
-            {item.key === "inbox" && <b>2</b>}
+            {item.key === "inbox" && inboxUnread > 0 && <b>{inboxUnread}</b>}
           </span>
           <small>{item.label}</small>
         </button>
@@ -303,22 +448,66 @@ function HomeScreen({
   openEvents,
   profile,
   onProfile,
+  directoryPeople,
+  nearbyCount,
+  opportunities,
+  events,
+  registeredEventIds,
+  onToggleEventRsvp,
 }: {
   navigate: (s: Screen) => void;
-  openPerson: (id: number) => void;
+  openPerson: (userId: string) => void;
   openEvents: () => void;
   profile: AvatarPerson;
   onProfile: () => void;
+  directoryPeople: DirectoryPerson[];
+  nearbyCount: number;
+  opportunities: Opportunity[];
+  events: AlumniEvent[];
+  registeredEventIds: Set<string>;
+  onToggleEventRsvp: (eventId: string) => Promise<void>;
 }) {
-  const [rsvped, setRsvped] = useState(false);
+  const [rsvpBusy, setRsvpBusy] = useState(false);
+  const firstName = (profile.name || "Member").trim().split(/\s+/)[0];
+  const todayLabel = useMemo(
+    () =>
+      new Date()
+        .toLocaleDateString("en-IN", {
+          weekday: "long",
+          day: "numeric",
+          month: "long",
+        })
+        .toUpperCase(),
+    [],
+  );
+
+  const featuredOpportunity = opportunities[0] ?? null;
+  const upcomingEvent = events[0] ?? null;
+  const upcomingParts = upcomingEvent
+    ? formatEventDateParts(upcomingEvent.start_time)
+    : null;
+  const isGoing = upcomingEvent
+    ? registeredEventIds.has(upcomingEvent.id)
+    : false;
+
+  const handleRsvp = async () => {
+    if (!upcomingEvent || rsvpBusy) return;
+    setRsvpBusy(true);
+    try {
+      await onToggleEventRsvp(upcomingEvent.id);
+    } finally {
+      setRsvpBusy(false);
+    }
+  };
+
   return (
     <div className="screen">
       <div className="home-hero curved-header">
         <MainHeader person={profile} onProfile={onProfile} />
         <div className="welcome">
-          <p>THURSDAY, 14 MARCH</p>
+          <p>{todayLabel}</p>
           <h1>
-            Good morning, <em>Aarav.</em>
+            {getTimeGreeting()} <em>{firstName}.</em>
           </h1>
           <span>Here’s what’s happening across your network.</span>
         </div>
@@ -328,7 +517,7 @@ function HomeScreen({
               <Icon name="compass" size={18} />
             </span>
             <div>
-              <strong>18</strong>
+              <strong>{nearbyCount}</strong>
               <small>nearby alumni</small>
             </div>
             <Icon name="chevron" size={16} />
@@ -338,7 +527,7 @@ function HomeScreen({
               <Icon name="briefcase" size={18} />
             </span>
             <div>
-              <strong>12</strong>
+              <strong>{opportunities.length}</strong>
               <small>new opportunities</small>
             </div>
             <Icon name="chevron" size={16} />
@@ -352,72 +541,141 @@ function HomeScreen({
             action="Explore"
             onClick={() => navigate("directory")}
           />
-          <div className="people-scroll">
-            {people.map((person, i) => (
-              <button className="person-mini" key={person.id} onClick={() => openPerson(person.id)}>
-                <div>
-                  <Avatar person={person} size="lg" online={i < 2} />
-                  <span className="verify-dot">
-                    <Icon name="check" size={10} />
-                  </span>
-                </div>
-                <strong>{person.name.split(" ")[0]}</strong>
-                <small>{person.company}</small>
-              </button>
-            ))}
-          </div>
+          {directoryPeople.length > 0 ? (
+            <div className="people-scroll">
+              {directoryPeople.slice(0, 8).map((person) => (
+                <button
+                  className="person-mini"
+                  key={person.userId}
+                  onClick={() => openPerson(person.userId)}
+                >
+                  <div>
+                    <Avatar person={person} size="lg" />
+                    {person.verified && (
+                      <span className="verify-dot">
+                        <Icon name="check" size={10} />
+                      </span>
+                    )}
+                  </div>
+                  <strong>{person.name.split(" ")[0]}</strong>
+                  <small>{person.company}</small>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p
+              style={{ opacity: 0.75, fontSize: "0.9rem", margin: "0.5rem 0" }}
+            >
+              No alumni profiles loaded yet. Explore the directory to refresh.
+            </p>
+          )}
         </GlassPanel>
         <GlassPanel className="home-section">
-          <SectionHead title="For your next move" action="View all" onClick={openEvents} />
-          <article className="feature-opportunity">
-            <div className="feature-top">
-              <span className="company-tile">Z</span>
-              <div>
-                <p className="eyebrow">ALUMNI REFERRAL · ZOHO</p>
-                <h3>Senior Product Engineer</h3>
-                <span>Chennai · Hybrid · Posted by Priya</span>
+          <SectionHead
+            title="For your next move"
+            action="View all"
+            onClick={openEvents}
+          />
+          {featuredOpportunity ? (
+            <article className="feature-opportunity">
+              <div className="feature-top">
+                <span className="company-tile">
+                  {(
+                    featuredOpportunity.company_name ||
+                    featuredOpportunity.title
+                  )
+                    .charAt(0)
+                    .toUpperCase()}
+                </span>
+                <div>
+                  <p className="eyebrow">
+                    {featuredOpportunity.opportunity_type.toUpperCase()}
+                    {featuredOpportunity.company_name
+                      ? ` · ${featuredOpportunity.company_name.toUpperCase()}`
+                      : ""}
+                  </p>
+                  <h3>{featuredOpportunity.title}</h3>
+                  <span>
+                    {featuredOpportunity.location || "Chennai"}
+                    {featuredOpportunity.work_mode
+                      ? ` · ${featuredOpportunity.work_mode}`
+                      : ""}
+                  </span>
+                </div>
               </div>
-            </div>
-            <p>
-              Build products used by millions. Alumni applications are reviewed on priority until
-              Friday.
-            </p>
-            <div className="card-actions">
-              <div className="avatar-stack">
-                {people.slice(0, 3).map((p) => (
-                  <Avatar key={p.id} person={p} size="sm" />
-                ))}
-                <small>6 alumni work here</small>
+              <p>{featuredOpportunity.description}</p>
+              <div className="card-actions">
+                <div className="avatar-stack">
+                  {directoryPeople.slice(0, 3).map((p) => (
+                    <Avatar key={p.userId} person={p} size="sm" />
+                  ))}
+                  <small>{directoryPeople.length} members in network</small>
+                </div>
+                <button onClick={openEvents}>
+                  View role <Icon name="arrow" size={15} />
+                </button>
               </div>
-              <button onClick={openEvents}>
-                View role <Icon name="arrow" size={15} />
-              </button>
-            </div>
-          </article>
+            </article>
+          ) : (
+            <article className="feature-opportunity">
+              <p>
+                No published opportunities yet. Check back soon or browse Events
+                &amp; Opportunities.
+              </p>
+              <div className="card-actions">
+                <button onClick={openEvents}>
+                  Open opportunities <Icon name="arrow" size={15} />
+                </button>
+              </div>
+            </article>
+          )}
         </GlassPanel>
         <hr className="home-section-divider" />
         <GlassPanel className="home-section home-coming-up">
-          <SectionHead title="Coming up" action="Calendar" onClick={openEvents} />
-          <article className="event-card">
-            <div className="date-block">
-              <strong>28</strong>
-              <span>MAR</span>
-            </div>
-            <div className="event-info">
-              <p className="eyebrow">CHENNAI CHAPTER</p>
-              <h3>Leaders’ Table: Building for scale</h3>
-              <span>
-                <Icon name="pin" size={14} /> The Leela Palace · 6:30 PM
-              </span>
-              <div>
-                <b>42 attending</b>
-                <button className={rsvped ? "rsvped" : ""} onClick={() => setRsvped(!rsvped)}>
-                  {rsvped ? "Going" : "RSVP"}
-                  {rsvped && <Icon name="check" size={14} />}
-                </button>
+          <SectionHead
+            title="Coming up"
+            action="Calendar"
+            onClick={openEvents}
+          />
+          {upcomingEvent && upcomingParts ? (
+            <article className="event-card">
+              <div className="date-block">
+                <strong>{upcomingParts.day}</strong>
+                <span>{upcomingParts.month}</span>
               </div>
-            </div>
-          </article>
+              <div className="event-info">
+                <p className="eyebrow">
+                  {(upcomingEvent.event_type || "MSGI EVENT").toUpperCase()}
+                </p>
+                <h3>{upcomingEvent.title}</h3>
+                <span>
+                  <Icon name="pin" size={14} />{" "}
+                  {upcomingEvent.is_online
+                    ? "Online"
+                    : upcomingEvent.venue || "MSGI Campus"}{" "}
+                  · {upcomingParts.time}
+                </span>
+                <div>
+                  <b>{isGoing ? "You’re registered" : "Open for RSVP"}</b>
+                  <button
+                    className={isGoing ? "rsvped" : ""}
+                    disabled={rsvpBusy}
+                    onClick={handleRsvp}
+                  >
+                    {isGoing ? "Going" : "RSVP"}
+                    {isGoing && <Icon name="check" size={14} />}
+                  </button>
+                </div>
+              </div>
+            </article>
+          ) : (
+            <article className="event-card">
+              <div className="event-info">
+                <h3>No upcoming events scheduled</h3>
+                <span>New chapter meetups and webinars will appear here.</span>
+              </div>
+            </article>
+          )}
         </GlassPanel>
         <button className="announcement" onClick={openEvents}>
           <span>
@@ -425,8 +683,10 @@ function HomeScreen({
           </span>
           <div>
             <p className="eyebrow">FROM MSGI</p>
-            <strong>Distinguished Alumni Awards 2025</strong>
-            <small>Nominations close 30 March</small>
+            <strong>MSGI Alumni Network</strong>
+            <small>
+              {events.length} events · {opportunities.length} opportunities live
+            </small>
           </div>
           <Icon name="chevron" />
         </button>
@@ -439,34 +699,76 @@ function DirectoryScreen({
   openPerson,
   profile,
   onProfile,
+  directoryPeople,
+  departments,
+  loading,
+  error,
+  onRetry,
 }: {
-  openPerson: (id: number) => void;
+  openPerson: (userId: string) => void;
   profile: AvatarPerson;
   onProfile: () => void;
+  directoryPeople: DirectoryPerson[];
+  departments: Department[];
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
   const filterPanel = useRef<HTMLElement>(null);
-  const closeFilter = useAnimatedDismiss(filterPanel, () => setFilterOpen(false));
+  const closeFilter = useAnimatedDismiss(filterPanel, () =>
+    setFilterOpen(false),
+  );
   const [filter, setFilter] = useState("All");
   const [graduationYear, setGraduationYear] = useState("");
   const [institution, setInstitution] = useState("");
+  const [department, setDepartment] = useState("");
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [location, setLocation] = useState<LocationSelection | null>(null);
+
   const filtered = useMemo(
     () =>
-      people.filter(
-        (p) =>
-          `${p.name} ${p.company} ${p.city} ${p.dept}`
+      directoryPeople.filter((p) => {
+        const matchesQuery =
+          `${p.name} ${p.company} ${p.city} ${p.dept} ${p.role}`
             .toLowerCase()
-            .includes(query.toLowerCase()) &&
-          (filter === "All" || p.city === filter || p.dept.includes(filter)) &&
-          (!graduationYear || p.year === graduationYear) &&
-          matchesLocation(p.city, location) &&
-          // Do not infer an institution from a member's department.
-          (!institution || ("institution" in p && p.institution === institution)),
-      ),
-    [query, filter, graduationYear, institution, location],
+            .includes(query.trim().toLowerCase());
+        const matchesChip =
+          filter === "All" ||
+          p.city.toLowerCase().includes(filter.toLowerCase()) ||
+          p.dept.toLowerCase().includes(filter.toLowerCase());
+        const matchesYear = !graduationYear || p.year === graduationYear;
+        const matchesInst =
+          !institution || p.institution.toUpperCase() === institution;
+        const matchesDept =
+          !department ||
+          p.departmentId === department ||
+          p.dept.toLowerCase() === department.toLowerCase();
+        const matchesLoc = matchesLocation(p.city, location);
+        const matchesVerified = !verifiedOnly || p.verified;
+        return (
+          matchesQuery &&
+          matchesChip &&
+          matchesYear &&
+          matchesInst &&
+          matchesDept &&
+          matchesLoc &&
+          matchesVerified
+        );
+      }),
+    [
+      directoryPeople,
+      query,
+      filter,
+      graduationYear,
+      institution,
+      department,
+      location,
+      verifiedOnly,
+    ],
   );
+
   return (
     <div className="screen">
       <MainSectionHeader
@@ -500,7 +802,11 @@ function DirectoryScreen({
           </div>
           <div className="chips">
             {["All", "Chennai", "Bengaluru", "Computer"].map((c) => (
-              <button onClick={() => setFilter(c)} className={filter === c ? "active" : ""} key={c}>
+              <button
+                onClick={() => setFilter(c)}
+                className={filter === c ? "active" : ""}
+                key={c}
+              >
                 {c}
               </button>
             ))}
@@ -510,45 +816,69 @@ function DirectoryScreen({
           <span>
             <b>{filtered.length}</b> alumni found
           </span>
-          <span>Verified members only</span>
+          <span>
+            {verifiedOnly ? "Verified members only" : "All active members"}
+          </span>
         </div>
-        <div className="directory-list">
-          {filtered.map((person) => (
-            <article className="alumni-card" key={person.id}>
-              <button className="alumni-main" onClick={() => openPerson(person.id)}>
-                <Avatar person={person} size="lg" />
-                <div>
-                  <div className="name-line">
-                    <h3>{person.name}</h3>
-                    <span title="Verified">
-                      <Icon name="check" size={11} />
-                    </span>
+        {error && (
+          <div className="error-banner" role="alert">
+            <span>{error}</span>
+            <button onClick={onRetry} style={{ marginLeft: "auto" }}>
+              Retry
+            </button>
+          </div>
+        )}
+        {loading ? (
+          <div className="empty-state">
+            <h3>Loading directory…</h3>
+            <p>Fetching live MSGI alumni profiles from Supabase.</p>
+          </div>
+        ) : (
+          <div className="directory-list">
+            {filtered.map((person) => (
+              <article className="alumni-card" key={person.userId}>
+                <button
+                  className="alumni-main"
+                  onClick={() => openPerson(person.userId)}
+                >
+                  <Avatar person={person} size="lg" />
+                  <div>
+                    <div className="name-line">
+                      <h3>{person.name}</h3>
+                      {person.verified && (
+                        <span title="Verified">
+                          <Icon name="check" size={11} />
+                        </span>
+                      )}
+                    </div>
+                    <p>
+                      {person.role} at <b>{person.company}</b>
+                    </p>
+                    <small>
+                      {person.dept}
+                      {person.year !== "—" ? ` · Class of ${person.year}` : ""}
+                    </small>
+                    <small>
+                      <Icon name="pin" size={13} />
+                      {person.city}
+                      {person.institution ? ` · ${person.institution}` : ""}
+                    </small>
                   </div>
-                  <p>
-                    {person.role} at <b>{person.company}</b>
-                  </p>
-                  <small>
-                    {person.dept} · Class of {person.year}
-                  </small>
-                  <small>
-                    <Icon name="pin" size={13} />
-                    {person.city}
-                  </small>
-                </div>
-                <Icon name="chevron" className="muted" />
-              </button>
-              <div className="alumni-actions">
-                <span>
-                  {person.distance !== "—" ? `${person.distance} away` : "Location shared"}
-                </span>
-                <button onClick={() => openPerson(person.id)}>
-                  <Icon name="message" size={16} /> Message
+                  <Icon name="chevron" className="muted" />
                 </button>
-              </div>
-            </article>
-          ))}
-        </div>
-        {!filtered.length && (
+                <div className="alumni-actions">
+                  <span>
+                    {person.verified ? "Verified member" : "Active member"}
+                  </span>
+                  <button onClick={() => openPerson(person.userId)}>
+                    <Icon name="message" size={16} /> View &amp; Message
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+        {!loading && !filtered.length && (
           <div className="empty-state">
             <div>
               <Icon name="search" />
@@ -561,6 +891,8 @@ function DirectoryScreen({
                 setFilter("All");
                 setGraduationYear("");
                 setInstitution("");
+                setDepartment("");
+                setVerifiedOnly(false);
                 setLocation(null);
               }}
             >
@@ -605,7 +937,10 @@ function DirectoryScreen({
             </label>
             <label>
               Institutions
-              <select value={institution} onChange={(event) => setInstitution(event.target.value)}>
+              <select
+                value={institution}
+                onChange={(event) => setInstitution(event.target.value)}
+              >
                 <option value="">All institutions</option>
                 {directoryInstitutions.map(([code, name]) => (
                   <option key={code} value={code}>
@@ -616,10 +951,16 @@ function DirectoryScreen({
             </label>
             <label>
               Department
-              <select>
-                <option>All departments</option>
-                <option>Computer Science</option>
-                <option>Information Technology</option>
+              <select
+                value={department}
+                onChange={(event) => setDepartment(event.target.value)}
+              >
+                <option value="">All departments</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
               </select>
             </label>
             <LocationFilter value={location} onChange={setLocation} />
@@ -628,7 +969,11 @@ function DirectoryScreen({
                 <Icon name="shield" />
                 Verified alumni only
               </span>
-              <input type="checkbox" defaultChecked />
+              <input
+                type="checkbox"
+                checked={verifiedOnly}
+                onChange={(event) => setVerifiedOnly(event.target.checked)}
+              />
             </label>
             <button className="primary-button" onClick={closeFilter}>
               Show {filtered.length} alumni
@@ -640,81 +985,470 @@ function DirectoryScreen({
   );
 }
 
+function escapePinHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function getPinInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "M";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function formatPinDistance(distanceKm?: number): string {
+  if (typeof distanceKm !== "number" || !Number.isFinite(distanceKm)) return "";
+  if (distanceKm < 1) return `${Math.max(10, Math.round(distanceKm * 1000))}m`;
+  return `${distanceKm.toFixed(1)} km`;
+}
+
+function buildAvatarPinHtml(
+  item: AlumniMapMarker,
+  isSelected: boolean,
+): string {
+  const safeName = escapePinHtml(
+    item.fullName.split(/\s+/)[0] || item.fullName,
+  );
+  const dist = formatPinDistance(item.distanceKm);
+  const pillText = dist ? `${safeName} · ${escapePinHtml(dist)}` : safeName;
+  const initials = escapePinHtml(getPinInitials(item.fullName));
+  const rawAvatar = item.avatarUrl?.trim() || "";
+  const isSafeUrl = /^(https?:\/\/|\/)/i.test(rawAvatar);
+  const avatarInner = isSafeUrl
+    ? `<img src="${escapePinHtml(rawAvatar)}" alt="${escapePinHtml(item.fullName)}" onerror="this.style.display='none';this.parentElement.textContent='${initials}'" />`
+    : initials;
+
+  return `
+    <div class="msgi-pin ${isSelected ? "is-active" : ""}">
+      <span class="msgi-pin__pill">${pillText}</span>
+      <span class="msgi-pin__avatar">${avatarInner}</span>
+      <span class="msgi-pin__tip"></span>
+    </div>
+  `;
+}
+
+function createGoogleAvatarPin(
+  gmaps: any,
+  map: any,
+  item: AlumniMapMarker,
+  isSelected: boolean,
+  onSelect: () => void,
+) {
+  class AvatarPinOverlay extends gmaps.OverlayView {
+    private container: HTMLDivElement | null = null;
+    private readonly position = new gmaps.LatLng(
+      item.position.lat,
+      item.position.lng,
+    );
+
+    onAdd() {
+      const div = document.createElement("div");
+      div.style.position = "absolute";
+      div.style.zIndex = isSelected ? "500" : "100";
+      div.innerHTML = buildAvatarPinHtml(item, isSelected);
+      div.addEventListener("click", (event) => {
+        event.stopPropagation();
+        onSelect();
+      });
+      this.container = div;
+      this.getPanes()?.overlayMouseTarget.appendChild(div);
+    }
+
+    draw() {
+      if (!this.container) return;
+      const projection = this.getProjection();
+      if (!projection) return;
+      const point = projection.fromLatLngToDivPixel(this.position);
+      if (point) {
+        this.container.style.left = `${point.x}px`;
+        this.container.style.top = `${point.y}px`;
+      }
+    }
+
+    onRemove() {
+      if (this.container?.parentNode) {
+        this.container.parentNode.removeChild(this.container);
+      }
+      this.container = null;
+    }
+  }
+
+  const overlay = new AvatarPinOverlay();
+  overlay.setMap(map);
+  return overlay;
+}
+
 function MapScreen({
   openPerson,
   profile,
   onProfile,
+  markers,
+  onRefreshMarkers,
+  onEnableLocation,
 }: {
-  openPerson: (id: number) => void;
+  openPerson: (userId: string) => void;
   profile: AvatarPerson;
   onProfile: () => void;
+  markers: AlumniMapMarker[];
+  onRefreshMarkers: (center?: Coordinates) => Promise<void>;
+  onEnableLocation: (visible: boolean) => Promise<void>;
 }) {
-  const [selected, setSelected] = useState(people[0]);
+  const [search, setSearch] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [lastSelected, setLastSelected] = useState<AlumniMapMarker | null>(
+    null,
+  );
+  const [locating, setLocating] = useState(false);
+  const [mapNote, setMapNote] = useState<string | null>(null);
+  const [engine, setEngine] = useState<"google" | "leaflet" | "loading">(
+    "loading",
+  );
+  const mapHostRef = useRef<HTMLDivElement>(null);
+  const googleMapRef = useRef<any>(null);
+  const leafletMapRef = useRef<any>(null);
+  const activeMarkersRef = useRef<any[]>([]);
+
+  const filteredMarkers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return markers;
+    return markers.filter((m) =>
+      `${m.fullName} ${m.city ?? ""} ${m.locationLabel ?? ""} ${m.company ?? ""}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [markers, search]);
+
+  // Card stays closed until a pin is explicitly tapped
+  const selected = selectedId
+    ? (filteredMarkers.find((m) => m.userId === selectedId) ?? null)
+    : null;
+
+  useEffect(() => {
+    if (selected) setLastSelected(selected);
+  }, [selected]);
+
+  const cardData = selected ?? lastSelected;
+  const isCardOpen = Boolean(selected);
+
+  const initLeafletFallback = useCallback(async () => {
+    if (!mapHostRef.current) return;
+    const L = await loadLeafletApi();
+    if (!mapHostRef.current || leafletMapRef.current) return;
+    const center = getDefaultMapCenter();
+    mapHostRef.current.innerHTML = "";
+    const lmap = L.map(mapHostRef.current, {
+      center: [center.lat, center.lng],
+      zoom: getDefaultMapZoom(),
+      zoomControl: false,
+      attributionControl: false,
+    });
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+    }).addTo(lmap);
+    lmap.on("click", () => setSelectedId(null));
+    leafletMapRef.current = lmap;
+    setEngine("leaflet");
+    window.setTimeout(() => lmap.invalidateSize(), 150);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const win = window as unknown as { gm_authFailure?: () => void };
+
+    async function bootMap() {
+      if (isGoogleMapsConfigured()) {
+        try {
+          win.gm_authFailure = () => {
+            if (cancelled) return;
+            googleMapRef.current = null;
+            void initLeafletFallback();
+          };
+          const gmaps = await loadGoogleMapsApi(getGoogleMapsApiKey());
+          if (cancelled || !mapHostRef.current) return;
+          const gmap = new gmaps.Map(mapHostRef.current, {
+            center: getDefaultMapCenter(),
+            zoom: getDefaultMapZoom(),
+            disableDefaultUI: true,
+            draggable: true,
+            scrollwheel: true,
+            gestureHandling: "greedy",
+          });
+          gmap.addListener("click", () => setSelectedId(null));
+          googleMapRef.current = gmap;
+          setEngine("google");
+          return;
+        } catch {
+          // Fall through to interactive OpenStreetMap
+        }
+      }
+      if (!cancelled) {
+        await initLeafletFallback().catch(() => {});
+      }
+    }
+
+    void bootMap();
+    return () => {
+      cancelled = true;
+      if (leafletMapRef.current) {
+        leafletMapRef.current.remove();
+        leafletMapRef.current = null;
+      }
+      googleMapRef.current = null;
+      activeMarkersRef.current = [];
+    };
+  }, [initLeafletFallback]);
+
+  useEffect(() => {
+    if (engine === "google" && googleMapRef.current) {
+      const gmaps = (window as unknown as { google?: { maps?: any } }).google
+        ?.maps;
+      if (!gmaps) return;
+      activeMarkersRef.current.forEach((m) => m.setMap(null));
+      activeMarkersRef.current = filteredMarkers.map((item) => {
+        const isSelected = selectedId === item.userId;
+        return createGoogleAvatarPin(
+          gmaps,
+          googleMapRef.current,
+          item,
+          isSelected,
+          () => {
+            setSelectedId(item.userId);
+            googleMapRef.current?.panTo(item.position);
+          },
+        );
+      });
+    } else if (engine === "leaflet" && leafletMapRef.current) {
+      const L = (window as unknown as { L?: any }).L;
+      if (!L) return;
+      activeMarkersRef.current.forEach((m) => m.remove());
+      activeMarkersRef.current = filteredMarkers.map((item) => {
+        const isSelected = selectedId === item.userId;
+        const icon = L.divIcon({
+          className: "msgi-leaflet-pin",
+          html: buildAvatarPinHtml(item, isSelected),
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        });
+        const marker = L.marker([item.position.lat, item.position.lng], {
+          icon,
+          zIndexOffset: isSelected ? 500 : 100,
+        }).addTo(leafletMapRef.current);
+        marker.on("click", (ev: any) => {
+          L.DomEvent.stopPropagation(ev);
+          setSelectedId(item.userId);
+          leafletMapRef.current?.setView(
+            [item.position.lat, item.position.lng],
+            Math.max(leafletMapRef.current.getZoom(), 14),
+            { animate: true },
+          );
+        });
+        return marker;
+      });
+    }
+  }, [engine, filteredMarkers, selectedId]);
+
+  const handleZoom = (delta: number) => {
+    if (engine === "google" && googleMapRef.current) {
+      googleMapRef.current.setZoom(
+        (googleMapRef.current.getZoom() ?? getDefaultMapZoom()) + delta,
+      );
+    } else if (engine === "leaflet" && leafletMapRef.current) {
+      leafletMapRef.current.setZoom(leafletMapRef.current.getZoom() + delta);
+    }
+  };
+
+  const panToCenter = (center: Coordinates) => {
+    if (engine === "google" && googleMapRef.current) {
+      googleMapRef.current.panTo(center);
+      googleMapRef.current.setZoom(14);
+    } else if (engine === "leaflet" && leafletMapRef.current) {
+      leafletMapRef.current.setView([center.lat, center.lng], 14, {
+        animate: true,
+      });
+    }
+  };
+
+  const handleLocateMe = async () => {
+    if (locating) return;
+    setLocating(true);
+    setMapNote(null);
+    try {
+      const saved = await updateLiveLocationWithLabel({ isSharing: true });
+      const center = { lat: saved.latitude, lng: saved.longitude };
+      await onEnableLocation(true);
+      await onRefreshMarkers(center);
+      panToCenter(center);
+      setMapNote(
+        `Live pin active${saved.location_label ? ` (${saved.location_label})` : ""}.`,
+      );
+    } catch (err) {
+      setMapNote(
+        err instanceof Error
+          ? err.message
+          : "Could not access device location.",
+      );
+    } finally {
+      setLocating(false);
+    }
+  };
+
   return (
     <div className="screen map-screen">
       <div className="map-canvas">
-        <div className="map-grid" />
-        <div className="map-water" />
-        <div className="road road--one" />
-        <div className="road road--two" />
-        <div className="road road--three" />
-        <div className="map-header curved-header">
+        <div
+          ref={mapHostRef}
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 1,
+            touchAction: "none",
+          }}
+          aria-label="Interactive alumni map"
+        />
+        <div className="map-header curved-header" style={{ zIndex: 10 }}>
           <MainHeader person={profile} onProfile={onProfile} />
           <div className="map-title-row">
             <h1>Alumni map</h1>
-            <button className="icon-button">
+            <button
+              className="icon-button"
+              onClick={() => void onRefreshMarkers()}
+              aria-label="Refresh alumni locations"
+            >
               <Icon name="sliders" />
             </button>
           </div>
         </div>
-        <div className="map-search search-box">
+        <div className="map-search search-box" style={{ zIndex: 10 }}>
           <Icon name="search" />
-          <input placeholder="Search a city or area" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search a city, area or alumnus"
+          />
         </div>
-        <span className="area-label area-one">T. NAGAR</span>
-        <span className="area-label area-two">ADYAR</span>
-        <span className="area-label area-three">GUINDY</span>
-        {people.slice(0, 3).map((p, i) => (
+
+        <div
+          className="msgi-map-controls"
+          style={{ bottom: isCardOpen ? "278px" : "150px" }}
+        >
           <button
-            key={p.id}
-            onClick={() => setSelected(p)}
-            aria-label={`Show ${p.name} on map`}
-            aria-pressed={selected.id === p.id}
-            className={`map-marker marker-${i + 1} ${selected.id === p.id ? "active" : ""}`}
+            type="button"
+            className="icon-button"
+            aria-label="Zoom in"
+            onClick={() => handleZoom(1)}
+            style={{ fontWeight: 700, fontSize: "1.1rem" }}
           >
-            <Avatar person={p} size="sm" />
-            <span>{i === 1 ? "4" : ""}</span>
+            +
           </button>
-        ))}
-        <button className="locate-button">
-          <Icon name="compass" />
-        </button>
-        <div className="privacy-note">
-          <Icon name="shield" size={15} />
-          Only alumni who share their location appear here
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Zoom out"
+            onClick={() => handleZoom(-1)}
+            style={{ fontWeight: 700, fontSize: "1.1rem" }}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className="locate-button"
+            onClick={handleLocateMe}
+            disabled={locating}
+            aria-label="Share and center my live location"
+            title="Share my live location"
+          >
+            <Icon name="compass" />
+          </button>
         </div>
-        <article className="map-preview">
-          <div className="map-preview__top">
-            <Avatar person={selected} size="lg" online />
-            <div>
-              <VerifyBadge />
-              <h3>{selected.name}</h3>
-              <p>
-                {selected.role} · {selected.company}
-              </p>
-              <small>
-                <Icon name="pin" size={13} />
-                {selected.city} · {selected.distance}
-              </small>
-            </div>
-          </div>
-          <div>
-            <button onClick={() => openPerson(selected.id)}>View profile</button>
-            <button className="navy" onClick={() => openPerson(selected.id)}>
-              <Icon name="message" size={16} />
-              Message
-            </button>
-          </div>
+
+        <div
+          className="privacy-note"
+          style={{
+            zIndex: 10,
+            bottom: isCardOpen ? undefined : "96px",
+            transition: "bottom 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+        >
+          <Icon name="shield" size={15} />
+          {mapNote ??
+            (filteredMarkers.length > 0
+              ? `${filteredMarkers.length} active pin${filteredMarkers.length === 1 ? "" : "s"} · Tap a photo pin to view`
+              : "No active pins · Tap compass to share your location")}
+        </div>
+
+        <article
+          className={`map-preview map-preview--slide ${isCardOpen ? "is-open" : ""}`}
+          style={{ zIndex: 12 }}
+          aria-hidden={!isCardOpen}
+        >
+          {cardData && (
+            <>
+              <button
+                type="button"
+                className="map-preview__close"
+                onClick={() => setSelectedId(null)}
+                aria-label="Close alumni card"
+              >
+                <Icon name="close" size={15} />
+              </button>
+              <div className="map-preview__top">
+                <Avatar
+                  person={{
+                    name: cardData.fullName,
+                    role: cardData.headline || "Alumni",
+                    image: cardData.avatarUrl || "",
+                  }}
+                  size="lg"
+                  online
+                />
+                <div>
+                  {cardData.isVerified && <VerifyBadge />}
+                  <h3>{cardData.fullName}</h3>
+                  <p>
+                    {cardData.headline || "MSGI Alumnus"}
+                    {cardData.company ? ` · ${cardData.company}` : ""}
+                  </p>
+                  <small>
+                    <Icon name="pin" size={13} />
+                    {cardData.locationLabel || cardData.city || "Nearby"}
+                    {typeof cardData.distanceKm === "number"
+                      ? ` · ${formatPinDistance(cardData.distanceKm)} away`
+                      : ""}
+                  </small>
+                </div>
+              </div>
+              <div>
+                <button onClick={() => openPerson(cardData.userId)}>
+                  View profile
+                </button>
+                <a
+                  className="navy"
+                  href={buildGoogleMapsDirectionsUrl(
+                    cardData.position.lat,
+                    cardData.position.lng,
+                    cardData.locationLabel || cardData.fullName,
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "6px",
+                    textDecoration: "none",
+                  }}
+                >
+                  <Icon name="pin" size={16} />
+                  Directions
+                </a>
+              </div>
+            </>
+          )}
         </article>
       </div>
     </div>
@@ -723,12 +1457,12 @@ function MapScreen({
 
 function InboxScreen({
   openChat,
-  store,
+  onUnreadTotalChange,
   profile,
   onProfile,
 }: {
-  openChat: (id: number) => void;
-  store: MessagingStore;
+  openChat: (chat: ActiveChatTarget) => void;
+  onUnreadTotalChange: (total: number) => void;
   profile: AvatarPerson;
   onProfile: () => void;
 }) {
@@ -745,15 +1479,19 @@ function InboxScreen({
       }
     >
       <MessagingInbox
-        store={store}
         openChat={openChat}
+        onUnreadTotalChange={onUnreadTotalChange}
         renderHeader={(_compose, search) => (
           <MainSectionHeader
             profile={profile}
             onProfile={onProfile}
             title="Inbox"
             action={
-              <button className="icon-button" aria-label="Search conversations" onClick={search}>
+              <button
+                className="icon-button"
+                aria-label="Search conversations"
+                onClick={search}
+              >
                 <Icon name="search" />
               </button>
             }
@@ -765,15 +1503,13 @@ function InboxScreen({
 }
 
 function ChatScreen({
-  id,
+  chat,
   onBack,
   viewProfile,
-  store,
 }: {
-  id: number;
+  chat: ActiveChatTarget;
   onBack: () => void;
   viewProfile: () => void;
-  store: MessagingStore;
 }) {
   return (
     <Suspense
@@ -788,9 +1524,8 @@ function ChatScreen({
       }
     >
       <ConversationScreen
-        key={id}
-        id={id}
-        store={store}
+        key={chat.conversationId}
+        chat={chat}
         onBack={onBack}
         viewProfile={viewProfile}
       />
@@ -800,24 +1535,42 @@ function ChatScreen({
 
 function ProfileScreen({
   account,
+  headline,
+  isAdmin,
   locationVisible,
+  locationBusy,
+  locationError,
   setLocationVisible,
   openSettings,
+  openAdmin,
   edit,
 }: {
   account: UserSettings["account"];
+  headline: string;
+  isAdmin: boolean;
   locationVisible: boolean;
+  locationBusy: boolean;
+  locationError: string | null;
   setLocationVisible: (visible: boolean) => void;
   openSettings: (route: SettingsRoute) => void;
+  openAdmin: () => void;
   edit: () => void;
 }) {
-  const person = { name: account.fullName, role: account.role, image: account.avatar };
+  const person = {
+    name: account.fullName,
+    role: account.role,
+    image: account.avatar,
+  };
   return (
     <div className="screen profile-screen">
       <div className="profile-hero">
         <BrandBar
           action={
-            <button className="icon-button" onClick={edit} aria-label="Edit profile details">
+            <button
+              className="icon-button"
+              onClick={edit}
+              aria-label="Edit profile details"
+            >
               <Icon name="edit" />
             </button>
           }
@@ -839,7 +1592,7 @@ function ProfileScreen({
       <div className="content profile-content">
         <GlassPanel className="profile-section">
           <p className="eyebrow">PROFESSIONAL IDENTITY</p>
-          <h2>{ownHeadline}</h2>
+          <h2>{headline}</h2>
           <div className="detail-grid">
             <span>
               <small>Current role</small>
@@ -851,26 +1604,12 @@ function ProfileScreen({
             </span>
             <span>
               <small>Location</small>
-              <b>{account.city}, India</b>
+              <b>{account.city}</b>
             </span>
             <span>
-              <small>Experience</small>
-              <b>5 years</b>
+              <small>Batch</small>
+              <b>{account.graduationYear}</b>
             </span>
-          </div>
-        </GlassPanel>
-        <GlassPanel className="profile-section">
-          <div className="section-head">
-            <div>
-              <p className="eyebrow">EXPERTISE</p>
-              <h2>Skills & interests</h2>
-            </div>
-          </div>
-          <div className="skill-list">
-            <span>Product strategy</span>
-            <span>Design systems</span>
-            <span>Mentorship</span>
-            <span>B2B SaaS</span>
           </div>
         </GlassPanel>
         <section className="privacy-card">
@@ -881,11 +1620,17 @@ function ProfileScreen({
             <p className="eyebrow">PRIVACY CONTROL</p>
             <h3>Location visibility</h3>
             <p>
-              Show your city and approximate distance to verified alumni. Your precise location is
-              never shared.
+              Show your city and approximate distance to verified alumni. Your
+              precise location is never shared.
             </p>
+            {locationError && (
+              <p className="field-error" role="alert">
+                {locationError}
+              </p>
+            )}
           </div>
           <button
+            disabled={locationBusy}
             onClick={() => setLocationVisible(!locationVisible)}
             className={`toggle ${locationVisible ? "on" : ""}`}
             aria-label="Toggle location visibility"
@@ -896,14 +1641,27 @@ function ProfileScreen({
           </button>
           <div className="privacy-status">
             <Icon name={locationVisible ? "check" : "lock"} size={14} />
-            {locationVisible ? "Visible to verified alumni" : "Location hidden"}
+            {locationBusy
+              ? "Updating location…"
+              : locationVisible
+                ? "Visible to verified alumni"
+                : "Location hidden"}
           </div>
         </section>
         <GlassPanel className="settings-actions">
+          {isAdmin && (
+            <button className="menu-row" onClick={openAdmin}>
+              <span>
+                <FrostedIcon name="spark" />
+                Admin Console
+              </span>
+              <Icon name="chevron" />
+            </button>
+          )}
           <button className="menu-row" onClick={() => openSettings("privacy")}>
             <span>
               <FrostedIcon name="shield" />
-              Privacy & account
+              Privacy &amp; account
             </span>
             <Icon name="chevron" />
           </button>
@@ -921,81 +1679,205 @@ function ProfileScreen({
 }
 
 function PersonProfile({
-  id,
+  userId,
+  directoryPeople,
   socialLinks,
   onBack,
-  message,
+  onMessageUser,
 }: {
-  id: AlumniId;
+  userId: string;
+  directoryPeople: DirectoryPerson[];
   socialLinks?: SocialLinks;
   onBack: () => void;
-  message: () => void;
+  onMessageUser: (userId: string) => Promise<void>;
 }) {
-  const p = people.find((x) => x.id === id) || people[0];
-  const sharedLinks = getSharedSocialLinks(socialLinks);
+  const cached = directoryPeople.find((x) => x.userId === userId) ?? null;
+  const [loaded, setLoaded] = useState<DirectoryPerson | null>(cached);
+  const [loading, setLoading] = useState(!cached);
   const [connected, setConnected] = useState(false);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (cached) {
+      setLoaded(cached);
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    void getProfileById(userId)
+      .then((res) => {
+        if (!active) return;
+        if (res) {
+          setLoaded(
+            mapProfileToDirectoryPerson({
+              ...res.profile,
+              academicRecords: res.academicRecords,
+            }),
+          );
+        } else {
+          setLoaded(null);
+        }
+      })
+      .catch(() => {
+        if (active) setLoaded(null);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [userId, cached]);
+
+  if (loading) {
+    return (
+      <div className="screen person-profile">
+        <TopBar title="Alumni profile" onBack={onBack} />
+        <div className="content person-details">
+          <p>Loading alumni profile…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!loaded) {
+    return (
+      <div className="screen person-profile">
+        <TopBar title="Alumni profile" onBack={onBack} />
+        <div className="content person-details">
+          <p>This alumni profile is unavailable.</p>
+        </div>
+      </div>
+    );
+  }
+
+  const p = loaded;
+  const sharedLinks = getSharedSocialLinks(socialLinks);
+
+  const handleConnect = async () => {
+    if (connected || busy) return;
+    setBusy(true);
+    setActionMsg(null);
+    try {
+      await createMentorshipRequest(
+        p.userId,
+        "Hi! I would love to connect on MSGI One.",
+      );
+      setConnected(true);
+      setActionMsg("Connection request sent.");
+    } catch (err) {
+      setActionMsg(
+        err instanceof Error ? err.message : "Could not send request.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMessage = async () => {
+    if (busy) return;
+    setBusy(true);
+    setActionMsg(null);
+    try {
+      await onMessageUser(p.userId);
+    } catch (err) {
+      setActionMsg(
+        err instanceof Error ? err.message : "Could not start conversation.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="screen person-profile">
-      <TopBar
-        title="Alumni profile"
-        onBack={onBack}
-        action={
-          <button className="icon-button">
-            <Icon name="spark" />
-          </button>
-        }
-      />
+      <TopBar title="Alumni profile" onBack={onBack} />
       <div className="person-cover">
         <div className="person-card glass-panel">
           <Avatar person={p} size="xl" />
-          <VerifyBadge />
+          {p.verified && <VerifyBadge />}
           <h1>{p.name}</h1>
           <p>
             {p.role} at {p.company}
           </p>
           <span>
-            {p.dept} · Class of {p.year}
+            {p.dept}
+            {p.year !== "—" ? ` · Class of ${p.year}` : ""}
           </span>
           <small>
             <Icon name="pin" size={13} />
-            {p.city} · Location shared
+            {p.city}
+            {p.institution ? ` · ${p.institution}` : ""}
           </small>
           <div>
             <button
               className={connected ? "connected" : ""}
-              onClick={() => setConnected(!connected)}
+              disabled={busy}
+              onClick={handleConnect}
             >
               {connected ? (
                 <>
                   <Icon name="check" size={16} />
-                  Connected
+                  Requested
                 </>
               ) : (
                 "Connect"
               )}
             </button>
-            <button onClick={message}>
+            <button disabled={busy} onClick={handleMessage}>
               <Icon name="message" size={16} />
               Message
             </button>
           </div>
+          {actionMsg && (
+            <p style={{ marginTop: "0.5rem", fontSize: "0.85rem" }}>
+              {actionMsg}
+            </p>
+          )}
         </div>
       </div>
       <div className="content person-details">
         <section>
           <p className="eyebrow">ABOUT</p>
-          <h2>Creating reliable products at the intersection of people and technology.</h2>
-          <p>
-            I enjoy mentoring early-career engineers and helping alumni navigate opportunities in
-            product-led companies.
-          </p>
+          <h2>{p.headline || `${p.role} at ${p.company}`}</h2>
+          <p>{p.bio || "Member of the MSGI Alumni Network."}</p>
         </section>
-        {sharedLinks.length > 0 && (
+        {(sharedLinks.length > 0 || p.linkedinUrl || p.websiteUrl) && (
           <section aria-labelledby="social-profiles-title">
             <p className="eyebrow" id="social-profiles-title">
               SOCIAL PROFILES
             </p>
             <div className="social-links">
+              {p.linkedinUrl && (
+                <a
+                  href={p.linkedinUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`Open ${p.name}'s LinkedIn in a new tab`}
+                >
+                  <span className="frosted-icon">
+                    <Icon name="linkedin" size={18} />
+                  </span>
+                  <b>LinkedIn</b>
+                  <Icon name="external" size={14} />
+                </a>
+              )}
+              {p.websiteUrl && (
+                <a
+                  href={p.websiteUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`Open ${p.name}'s website in a new tab`}
+                >
+                  <span className="frosted-icon">
+                    <Icon name="external" size={18} />
+                  </span>
+                  <b>Website</b>
+                  <Icon name="external" size={14} />
+                </a>
+              )}
               {sharedLinks.map((link) => (
                 <a
                   key={link.key}
@@ -1017,20 +1899,12 @@ function PersonProfile({
         <section>
           <p className="eyebrow">EXPERIENCE</p>
           <div className="experience">
-            <span>{p.company.charAt(0)}</span>
+            <span>{p.company.charAt(0).toUpperCase()}</span>
             <div>
               <h3>{p.role}</h3>
               <p>{p.company}</p>
-              <small>2022 — Present · {p.city}</small>
+              <small>{p.city}</small>
             </div>
-          </div>
-        </section>
-        <section>
-          <p className="eyebrow">OPEN TO</p>
-          <div className="skill-list">
-            <span>Mentoring</span>
-            <span>Referrals</span>
-            <span>Speaking</span>
           </div>
         </section>
       </div>
@@ -1039,129 +1913,246 @@ function PersonProfile({
 }
 
 function EventsScreen({
-  onBack, destination,
+  onBack,
+  destination,
+  events,
+  opportunities,
+  registeredEventIds,
+  onToggleEventRsvp,
 }: {
   onBack: () => void;
   destination?: { type: "event" | "opportunity"; id: string } | null;
+  events: AlumniEvent[];
+  opportunities: Opportunity[];
+  registeredEventIds: Set<string>;
+  onToggleEventRsvp: (eventId: string) => Promise<void>;
 }) {
-  const [tab, setTab] = useState(destination?.type === "opportunity" ? "Opportunities" : "Events");
-  const [applied, setApplied] = useState(false);
+  const [tab, setTab] = useState(
+    destination?.type === "opportunity" ? "Opportunities" : "Events",
+  );
+  const [appliedIds, setAppliedIds] = useState<Set<string>>(() => new Set());
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
   useEffect(() => {
     if (!destination) return;
+    setTab(destination.type === "opportunity" ? "Opportunities" : "Events");
     const item = document.getElementById(`network-${destination.id}`);
     item?.scrollIntoView({ block: "center" });
     item?.focus({ preventScroll: true });
   }, [destination]);
+
+  const handleRsvp = async (eventId: string) => {
+    if (busyId) return;
+    setBusyId(eventId);
+    setFeedback(null);
+    try {
+      await onToggleEventRsvp(eventId);
+    } catch (err) {
+      setFeedback(
+        err instanceof Error ? err.message : "Could not update registration.",
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleApply = async (opportunityId: string) => {
+    if (busyId || appliedIds.has(opportunityId)) return;
+    setBusyId(opportunityId);
+    setFeedback(null);
+    try {
+      await applyToOpportunity({ opportunityId });
+      setAppliedIds((prev) => new Set(prev).add(opportunityId));
+      setFeedback("Application submitted successfully.");
+    } catch (err) {
+      setFeedback(
+        err instanceof Error ? err.message : "Could not submit application.",
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="screen">
       <TopBar title="Events & opportunities" onBack={onBack} />
       <div className="content events-content">
         <div className="inbox-tabs">
-          <button className={tab === "Events" ? "active" : ""} onClick={() => setTab("Events")}>
-            Events
+          <button
+            className={tab === "Events" ? "active" : ""}
+            onClick={() => setTab("Events")}
+          >
+            Events ({events.length})
           </button>
           <button
             className={tab === "Opportunities" ? "active" : ""}
             onClick={() => setTab("Opportunities")}
           >
-            Opportunities
+            Opportunities ({opportunities.length})
           </button>
         </div>
         <div className="editorial-head">
           <p className="eyebrow">
-            {tab === "Events" ? "CURATED FOR CHENNAI" : "CURATED FOR YOUR PROFILE"}
+            {tab === "Events"
+              ? "MSGI CHAPTER CALENDAR"
+              : "CURATED FOR YOUR PROFILE"}
           </p>
-          <h1>{tab === "Events" ? "Meet, learn and reconnect." : "Your next move starts here."}</h1>
+          <h1>
+            {tab === "Events"
+              ? "Meet, learn and reconnect."
+              : "Your next move starts here."}
+          </h1>
         </div>
+        {feedback && (
+          <div className="success-banner" role="status">
+            <Icon name="info" size={16} />
+            {feedback}
+          </div>
+        )}
         {tab === "Events" ? (
           <div className="event-list">
-            <article className="large-event" id="network-leaders-table" tabIndex={-1}>
-              <div className="event-visual">
-                <span>
-                  28
-                  <br />
-                  <small>MAR</small>
-                </span>
-                <b>FEATURED</b>
+            {events.length === 0 ? (
+              <div className="empty-state">
+                <h3>No events published yet</h3>
+                <p>Upcoming alumni meetups and webinars will appear here.</p>
               </div>
-              <div>
-                <p className="eyebrow">LEADERS’ TABLE</p>
-                <h2>Building for scale: Chennai’s product story</h2>
-                <p>
-                  Join senior alumni for an intimate evening of ideas, introductions and dinner.
-                </p>
-                <span>
-                  <Icon name="pin" size={14} />
-                  The Leela Palace · 6:30 PM
-                </span>
-                <button>
-                  Reserve your seat <Icon name="arrow" size={15} />
-                </button>
-              </div>
-            </article>
-            <article className="simple-event" id="network-career-storytelling" tabIndex={-1}>
-              <div className="date-block">
-                <strong>05</strong>
-                <span>APR</span>
-              </div>
-              <div>
-                <p className="eyebrow">VIRTUAL WORKSHOP</p>
-                <h3>Career storytelling for leaders</h3>
-                <span>Online · 11:00 AM</span>
-              </div>
-              <button>
-                <Icon name="chevron" />
-              </button>
-            </article>
+            ) : (
+              events.map((ev, index) => {
+                const parts = formatEventDateParts(ev.start_time);
+                const isGoing = registeredEventIds.has(ev.id);
+                if (index === 0) {
+                  return (
+                    <article
+                      className="large-event"
+                      key={ev.id}
+                      id={`network-${ev.id}`}
+                      tabIndex={-1}
+                    >
+                      <div className="event-visual">
+                        <span>
+                          {parts.day}
+                          <br />
+                          <small>{parts.month}</small>
+                        </span>
+                        <b>FEATURED</b>
+                      </div>
+                      <div>
+                        <p className="eyebrow">
+                          {(ev.event_type || "ALUMNI EVENT").toUpperCase()}
+                        </p>
+                        <h2>{ev.title}</h2>
+                        {ev.description && <p>{ev.description}</p>}
+                        <span>
+                          <Icon name="pin" size={14} />
+                          {ev.is_online
+                            ? "Online"
+                            : ev.venue || "MSGI Campus"}{" "}
+                          · {parts.time}
+                        </span>
+                        <button
+                          disabled={busyId === ev.id}
+                          className={isGoing ? "success-button" : ""}
+                          onClick={() => void handleRsvp(ev.id)}
+                        >
+                          {isGoing ? (
+                            <>
+                              <Icon name="check" size={15} /> Registered
+                              (Cancel)
+                            </>
+                          ) : (
+                            <>
+                              Reserve your seat <Icon name="arrow" size={15} />
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                }
+                return (
+                  <article
+                    className="simple-event"
+                    key={ev.id}
+                    id={`network-${ev.id}`}
+                    tabIndex={-1}
+                  >
+                    <div className="date-block">
+                      <strong>{parts.day}</strong>
+                      <span>{parts.month}</span>
+                    </div>
+                    <div>
+                      <p className="eyebrow">
+                        {(ev.event_type || "EVENT").toUpperCase()}
+                      </p>
+                      <h3>{ev.title}</h3>
+                      <span>
+                        {ev.is_online ? "Online" : ev.venue || "MSGI Campus"} ·{" "}
+                        {parts.time}
+                      </span>
+                    </div>
+                    <button
+                      disabled={busyId === ev.id}
+                      onClick={() => void handleRsvp(ev.id)}
+                      aria-label={isGoing ? "Cancel RSVP" : "RSVP to event"}
+                    >
+                      <Icon name={isGoing ? "check" : "chevron"} />
+                    </button>
+                  </article>
+                );
+              })
+            )}
           </div>
         ) : (
           <div className="opportunity-list">
-            <article id="network-zoho-senior-engineer" tabIndex={-1}>
-              <div className="opportunity-head">
-                <span className="company-tile">Z</span>
-                <div>
-                  <small>ZOHO</small>
-                  <h3>Senior Product Engineer</h3>
-                  <p>Chennai · Hybrid</p>
-                </div>
-                <VerifyBadge label="Referral" />
+            {opportunities.length === 0 ? (
+              <div className="empty-state">
+                <h3>No opportunities posted yet</h3>
+                <p>Job referrals, internships and roles will show up here.</p>
               </div>
-              <p>Design and build reliable systems used by growing businesses worldwide.</p>
-              <div className="skill-list">
-                <span>React</span>
-                <span>TypeScript</span>
-                <span>5+ years</span>
-              </div>
-              <button
-                onClick={() => setApplied(!applied)}
-                className={applied ? "success-button" : ""}
-              >
-                {applied ? (
-                  <>
-                    <Icon name="check" />
-                    Application noted
-                  </>
-                ) : (
-                  <>
-                    Apply with referral <Icon name="arrow" />
-                  </>
-                )}
-              </button>
-            </article>
-            <article id="network-freshworks-design-lead" tabIndex={-1}>
-              <div className="opportunity-head">
-                <span className="company-tile blue">F</span>
-                <div>
-                  <small>FRESHWORKS</small>
-                  <h3>Product Design Lead</h3>
-                  <p>Chennai · Flexible</p>
-                </div>
-              </div>
-              <p>Lead design for a new generation of AI-assisted customer tools.</p>
-              <button>
-                View opportunity <Icon name="arrow" />
-              </button>
-            </article>
+            ) : (
+              opportunities.map((opp) => {
+                const applied = appliedIds.has(opp.id);
+                const tileChar = (opp.company_name || opp.title)
+                  .charAt(0)
+                  .toUpperCase();
+                return (
+                  <article key={opp.id} id={`network-${opp.id}`} tabIndex={-1}>
+                    <div className="opportunity-head">
+                      <span className="company-tile">{tileChar}</span>
+                      <div>
+                        <small>
+                          {(opp.company_name || "MSGI PARTNER").toUpperCase()}
+                        </small>
+                        <h3>{opp.title}</h3>
+                        <p>
+                          {opp.location || "Chennai"}
+                          {opp.work_mode ? ` · ${opp.work_mode}` : ""}
+                        </p>
+                      </div>
+                      <VerifyBadge label={opp.opportunity_type || "Role"} />
+                    </div>
+                    <p>{opp.description}</p>
+                    <button
+                      disabled={busyId === opp.id || applied}
+                      onClick={() => void handleApply(opp.id)}
+                      className={applied ? "success-button" : ""}
+                    >
+                      {applied ? (
+                        <>
+                          <Icon name="check" />
+                          Application submitted
+                        </>
+                      ) : (
+                        <>
+                          Apply now <Icon name="arrow" />
+                        </>
+                      )}
+                    </button>
+                  </article>
+                );
+              })
+            )}
           </div>
         )}
       </div>
@@ -1172,47 +2163,103 @@ function EventsScreen({
 function EditProfile({
   alumniId,
   account,
+  liveProfile,
   socialLinks,
   onSaveSocialLinks,
+  onProfileSaved,
   onBack,
 }: {
   alumniId: AlumniId;
   account: UserSettings["account"];
+  liveProfile: Profile | null;
   socialLinks?: SocialLinks;
   onSaveSocialLinks: (record: AlumniSocialLinksRecord) => void;
+  onProfileSaved: () => Promise<void>;
   onBack: () => void;
 }) {
+  const [fullName, setFullName] = useState(
+    liveProfile?.full_name || account.fullName,
+  );
+  const [headline, setHeadline] = useState(liveProfile?.headline || "");
+  const [jobTitle, setJobTitle] = useState(
+    liveProfile?.job_title || account.role,
+  );
+  const [company, setCompany] = useState(
+    liveProfile?.company || account.company,
+  );
+  const [city, setCity] = useState(liveProfile?.city || account.city);
+  const [bio, setBio] = useState(liveProfile?.bio || "");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [socialDraft, setSocialDraft] = useState<SocialLinksDraft>(() =>
     toSocialLinksDraft(socialLinks),
   );
   const [socialErrors, setSocialErrors] = useState<SocialLinkErrors>({});
   const hasSocialErrors = Object.keys(socialErrors).length > 0;
+
   const updateSocialLink = (platform: SocialPlatform, value: string) => {
     setSaved(false);
     setSocialDraft((draft) => ({ ...draft, [platform]: value }));
     setSocialErrors(({ [platform]: _removed, ...errors }) => errors);
   };
-  const save = () => {
+
+  const save = async () => {
     const { links, errors } = validateSocialLinks(socialDraft);
     setSocialErrors(errors);
     if (Object.keys(errors).length) {
       setSaved(false);
       return false;
     }
-    onSaveSocialLinks({ alumniId, links, updatedAt: new Date().toISOString() });
-    setSocialDraft(toSocialLinksDraft(links));
-    setSaved(true);
-    return true;
+
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const linkMap = links as Record<string, string | undefined>;
+      await updateMyProfile({
+        full_name: fullName.trim() || account.fullName,
+        headline: headline.trim() || null,
+        job_title: jobTitle.trim() || null,
+        company: company.trim() || null,
+        city: city.trim() || null,
+        bio: bio.trim() || null,
+        ...(linkMap.linkedin ? { linkedin_url: linkMap.linkedin } : {}),
+        ...(linkMap.website || linkMap.portfolio
+          ? { website_url: linkMap.website || linkMap.portfolio }
+          : {}),
+      });
+      onSaveSocialLinks({
+        alumniId,
+        links,
+        updatedAt: new Date().toISOString(),
+      });
+      setSocialDraft(toSocialLinksDraft(links));
+      await onProfileSaved();
+      setSaved(true);
+      return true;
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : "Could not save profile changes.",
+      );
+      setSaved(false);
+      return false;
+    } finally {
+      setSaving(false);
+    }
   };
+
   return (
     <div className="screen">
       <TopBar
         title="Edit profile"
         onBack={onBack}
         action={
-          <button className="save-link" onClick={save}>
-            Save
+          <button
+            className="save-link"
+            disabled={saving}
+            onClick={() => void save()}
+          >
+            {saving ? "Saving…" : "Save"}
           </button>
         }
       />
@@ -1220,51 +2267,102 @@ function EditProfile({
         {saved && (
           <div className="success-banner" role="status">
             <Icon name="check" />
-            Profile updated successfully
+            Profile updated in Supabase
           </div>
         )}
-        {hasSocialErrors && (
+        {(hasSocialErrors || saveError) && (
           <div className="error-banner" role="alert">
             <Icon name="close" />
-            Check the highlighted social links before saving.
+            {saveError ?? "Check the highlighted social links before saving."}
           </div>
         )}
         <div className="edit-photo glass-panel">
           <Avatar
-            person={{ name: account.fullName, role: account.role, image: account.avatar }}
+            person={{
+              name: fullName || account.fullName,
+              role: jobTitle || account.role,
+              image: account.avatar,
+            }}
             size="xl"
           />
-          <button>
-            <Icon name="edit" size={16} />
-          </button>
           <div>
-            <h3>{account.fullName}</h3>
-            <p>Profile photo</p>
+            <h3>{fullName || account.fullName}</h3>
+            <p>{account.email}</p>
           </div>
         </div>
         <GlassPanel className="edit-form">
           <p className="form-section-label">PROFESSIONAL DETAILS</p>
           <label className="field">
+            <span>Full name</span>
+            <input
+              value={fullName}
+              onChange={(e) => {
+                setSaved(false);
+                setFullName(e.target.value);
+              }}
+            />
+          </label>
+          <label className="field">
             <span>Headline</span>
-            <input defaultValue="Senior Product Designer at Freshworks" />
+            <input
+              value={headline}
+              placeholder="e.g. Security Researcher & B.E. CSE Student"
+              onChange={(e) => {
+                setSaved(false);
+                setHeadline(e.target.value);
+              }}
+            />
           </label>
           <label className="field">
-            <span>Company</span>
-            <input defaultValue="Freshworks" />
+            <span>Current role / title</span>
+            <input
+              value={jobTitle}
+              placeholder="e.g. Software Engineer"
+              onChange={(e) => {
+                setSaved(false);
+                setJobTitle(e.target.value);
+              }}
+            />
           </label>
           <label className="field">
-            <span>Location</span>
-            <input defaultValue="Chennai, India" />
+            <span>Company / Organization</span>
+            <input
+              value={company}
+              placeholder="e.g. MSEC / Zoho"
+              onChange={(e) => {
+                setSaved(false);
+                setCompany(e.target.value);
+              }}
+            />
+          </label>
+          <label className="field">
+            <span>City</span>
+            <input
+              value={city}
+              placeholder="e.g. Chennai"
+              onChange={(e) => {
+                setSaved(false);
+                setCity(e.target.value);
+              }}
+            />
           </label>
           <label className="field">
             <span>About</span>
-            <textarea defaultValue="Building thoughtful tools for growing teams." />
+            <textarea
+              value={bio}
+              placeholder="Tell alumni about your work and interests..."
+              onChange={(e) => {
+                setSaved(false);
+                setBio(e.target.value);
+              }}
+            />
           </label>
         </GlassPanel>
         <GlassPanel className="edit-form social-form">
           <p className="form-section-label">SOCIAL MEDIA LINKS</p>
           <p className="form-help">
-            Add only the profiles you want verified alumni to see. Empty fields stay hidden.
+            Add only the profiles you want verified alumni to see. Empty fields
+            stay hidden.
           </p>
           {socialPlatforms.map((platform) => {
             const error = socialErrors[platform.key];
@@ -1272,7 +2370,9 @@ function EditProfile({
             return (
               <div className="field social-field" key={platform.key}>
                 <label htmlFor={inputId}>{platform.label}</label>
-                <div className={`input-wrap ${error ? "input-wrap--error" : ""}`}>
+                <div
+                  className={`input-wrap ${error ? "input-wrap--error" : ""}`}
+                >
                   <Icon name={socialPlatformIcons[platform.key]} size={18} />
                   <input
                     id={inputId}
@@ -1283,7 +2383,9 @@ function EditProfile({
                     spellCheck={false}
                     placeholder={platform.placeholder}
                     value={socialDraft[platform.key]}
-                    onChange={(event) => updateSocialLink(platform.key, event.target.value)}
+                    onChange={(event) =>
+                      updateSocialLink(platform.key, event.target.value)
+                    }
                     aria-invalid={Boolean(error)}
                     aria-describedby={error ? `${inputId}-error` : undefined}
                   />
@@ -1298,11 +2400,14 @@ function EditProfile({
           })}
           <button
             className="primary-button"
+            disabled={saving}
             onClick={() => {
-              if (save()) window.setTimeout(onBack, 700);
+              void save().then((ok) => {
+                if (ok) window.setTimeout(onBack, 700);
+              });
             }}
           >
-            Save changes
+            {saving ? "Saving…" : "Save changes"}
           </button>
         </GlassPanel>
       </div>
@@ -1310,58 +2415,219 @@ function EditProfile({
   );
 }
 
-const reportablePeople: ReportablePerson[] = people.map(({ id, name, dept, year }) => ({
-  id,
-  name,
-  dept,
-  year,
-}));
-
 const disconnectedServices: AppServices = {};
 
-export default function App({ services = disconnectedServices }: { services?: AppServices }) {
-  const [messaging] = useState(() => createMessagingStore(conversations));
-  useEffect(() => () => messaging.dispose(), [messaging]);
+export default function App({
+  services = disconnectedServices,
+}: {
+  services?: AppServices;
+}) {
+  const {
+    user: authUser,
+    profile: authProfile,
+    details: authDetails,
+    academicRecords,
+    isAdmin,
+    refreshProfile,
+    isPasswordRecovery,
+    clearPasswordRecovery,
+  } = useAuth();
+
   const [account, setAccount] = useState(signedInAccount);
   const currentAlumniId: AlumniId = account.id;
   const [signedIn, setSignedIn] = useState(false);
-  const [authEntryView, setAuthEntryView] = useState<"register" | "login">("register");
-  // Loaded before sign-in so this device's appearance applies to the sign-in screen too.
-  const [settings, setSettings] = useState<UserSettings>(() => {
-    return loadSettings(account);
-  });
+  const [authEntryView, setAuthEntryView] = useState<"register" | "login">(
+    "register",
+  );
+  const [settings, setSettings] = useState<UserSettings>(() =>
+    loadSettings(account),
+  );
   const [screen, setScreen] = useState<Screen>("home");
   const [overlay, setOverlay] = useState<Overlay>("none");
   const [settingsStack, setSettingsStack] = useState<SettingsRoute[]>([]);
-  const [selectedPerson, setSelectedPerson] = useState(1);
+  const [selectedPersonUserId, setSelectedPersonUserId] = useState<
+    string | null
+  >(null);
+  const [activeChat, setActiveChat] = useState<ActiveChatTarget | null>(null);
+  const [inboxUnread, setInboxUnread] = useState(0);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [resetLink, setResetLink] = useState(() => parseResetLink(window.location.hash));
+  const [resetLink, setResetLink] = useState(() =>
+    parseResetLink(window.location.hash),
+  );
   const [accessPage, setAccessPage] = useState<"login" | "forgot" | "support">(
-    () => parseResetLink(window.location.hash).requested ? "forgot" : "login",
+    () => (parseResetLink(window.location.hash).requested ? "forgot" : "login"),
   );
   const [notificationUnread, setNotificationUnread] = useState(0);
   const [feedTarget, setFeedTarget] = useState<string | null>(null);
   const [feedCreationOpen, setFeedCreationOpen] = useState(false);
-  const [eventTarget, setEventTarget] = useState<{ type: "event" | "opportunity"; id: string } | null>(null);
+  const [eventTarget, setEventTarget] = useState<{
+    type: "event" | "opportunity";
+    id: string;
+  } | null>(null);
   const [pendingProfileId, setPendingProfileId] = useState<number | null>(() =>
-    typeof window === "undefined" ? null : parseSharedProfileId(window.location.search),
+    typeof window === "undefined"
+      ? null
+      : parseSharedProfileId(window.location.search),
   );
   const [publicViewDismissed, setPublicViewDismissed] = useState(false);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(() =>
     prefersDark() ? "dark" : "light",
   );
-  // Keyed by alumni account so a public profile can only read its owner's links.
-  const [socialLinksByAlumni, setSocialLinksByAlumni] = useState<Record<AlumniId, SocialLinks>>({});
+  const [socialLinksByAlumni, setSocialLinksByAlumni] = useState<
+    Record<AlumniId, SocialLinks>
+  >({});
 
-  const t = useMemo(() => createTranslator(settings.language), [settings.language]);
+  // Live Supabase data state
+  const [directoryPeople, setDirectoryPeople] = useState<DirectoryPerson[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [directoryError, setDirectoryError] = useState<string | null>(null);
+  const [mapMarkers, setMapMarkers] = useState<AlumniMapMarker[]>([]);
+  const [events, setEvents] = useState<AlumniEvent[]>([]);
+  const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
+  const [registeredEventIds, setRegisteredEventIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [locationBusy, setLocationBusy] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
+
+  const t = useMemo(
+    () => createTranslator(settings.language),
+    [settings.language],
+  );
   const locale = localeFor(settings.language);
   const { appearance, language, privacy } = settings;
   const resolvedTheme = resolveTheme(appearance.theme, systemTheme === "dark");
+  const liveHeadline = authProfile?.headline?.trim() || defaultHeadline;
+
   const mainProfile: AvatarPerson = {
     name: settings.account.fullName,
     role: settings.account.role,
     image: settings.account.avatar,
   };
+
+  // Hydrate live Supabase profile into settings.account
+  useEffect(() => {
+    if (!signedIn || !authUser) return;
+    const primaryRec = academicRecords[0] ?? null;
+    const resolvedName =
+      authProfile?.full_name?.trim() ||
+      (authUser.user_metadata?.full_name as string | undefined)?.trim() ||
+      authUser.email?.split("@")[0] ||
+      settings.account.fullName;
+    const resolvedRole =
+      authProfile?.job_title?.trim() ||
+      (authProfile?.role === "admin"
+        ? "Admin"
+        : authProfile?.role === "student"
+          ? "Student"
+          : "Alumni");
+    const resolvedInstitution = authProfile?.institution_code
+      ? (INSTITUTION_NAMES[authProfile.institution_code.toUpperCase()] ??
+        authProfile.institution_code)
+      : settings.account.institution;
+    const resolvedId = uuidToNumericId(authUser.id);
+
+    const nextAccount: UserSettings["account"] = {
+      ...settings.account,
+      id: resolvedId,
+      fullName: resolvedName,
+      email: authUser.email ?? settings.account.email,
+      phone: authDetails?.phone || settings.account.phone,
+      role: resolvedRole,
+      company: authProfile?.company?.trim() || "MSGI Network",
+      institution: resolvedInstitution,
+      department:
+        primaryRec?.department?.name ||
+        primaryRec?.specialization ||
+        "MSGI Alumni",
+      graduationYear: primaryRec?.graduation_year
+        ? String(primaryRec.graduation_year)
+        : "—",
+      city: authProfile?.city?.trim() || "Chennai",
+      avatar: authProfile?.avatar_url || "",
+      verified: Boolean(authProfile?.is_verified),
+    };
+
+    setAccount(nextAccount);
+    setSettings((current) => ({
+      ...current,
+      account: nextAccount,
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedIn, authUser?.id, authProfile, authDetails, academicRecords]);
+
+  // Load live Directory, Departments, Events, Opportunities, Map Markers & Inbox Unread Count
+  const loadDirectoryData = useCallback(async () => {
+    setDirectoryLoading(true);
+    setDirectoryError(null);
+    try {
+      const [rows, depts] = await Promise.all([
+        listAlumniDirectory(),
+        getDepartments(),
+      ]);
+      setDirectoryPeople(rows.map(mapProfileToDirectoryPerson));
+      setDepartments(depts);
+    } catch (err) {
+      setDirectoryError(
+        err instanceof Error
+          ? err.message
+          : "Could not load alumni directory from Supabase.",
+      );
+    } finally {
+      setDirectoryLoading(false);
+    }
+  }, []);
+
+  const loadMapMarkers = useCallback(async (center?: Coordinates) => {
+    try {
+      const list = await getAlumniMapMarkers(center);
+      setMapMarkers(list);
+    } catch (err) {
+      console.error("Failed to fetch map markers:", err);
+    }
+  }, []);
+
+  const loadEventsAndOpportunities = useCallback(async () => {
+    try {
+      const [evList, oppList, myRegs] = await Promise.all([
+        getEvents(false),
+        getOpportunities(),
+        getMyEventRegistrations().catch(() => []),
+      ]);
+      setEvents(evList);
+      setOpportunities(oppList);
+      setRegisteredEventIds(new Set(myRegs.map((r) => r.event_id)));
+    } catch (err) {
+      console.error("Failed to fetch events/opportunities:", err);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!signedIn || !authUser?.id) return;
+    void loadDirectoryData();
+    void loadMapMarkers();
+    void loadEventsAndOpportunities();
+    void getInboxConversations()
+      .then((list) =>
+        setInboxUnread(list.reduce((sum, item) => sum + item.unreadCount, 0)),
+      )
+      .catch(() => {});
+
+    const unsubLocations = subscribeToLiveLocations(() => {
+      void loadMapMarkers();
+    });
+    return () => {
+      unsubLocations();
+    };
+  }, [
+    signedIn,
+    authUser?.id,
+    loadDirectoryData,
+    loadMapMarkers,
+    loadEventsAndOpportunities,
+  ]);
+
   useEffect(() => {
     const onHashChange = () => {
       const link = parseResetLink(window.location.hash);
@@ -1371,6 +2637,32 @@ export default function App({ services = disconnectedServices }: { services?: Ap
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+
+  useEffect(() => {
+    const parsed = parsePasswordRecoveryUrl();
+    if (isPasswordRecovery) {
+      setResetLink({
+        requested: true,
+        token: SUPABASE_RECOVERY_SESSION_TOKEN,
+      });
+      setAccessPage("forgot");
+    } else if (parsed.isRecovery && parsed.code) {
+      setResetLink({ requested: true, token: parsed.code });
+      setAccessPage("forgot");
+    }
+  }, [isPasswordRecovery]);
+
+  useEffect(() => {
+    if (!signedIn || !authUser?.id) return;
+    const refreshUnread = () => {
+      void getUnreadNotificationCount()
+        .then((count) => setNotificationUnread(count))
+        .catch(() => {});
+    };
+    refreshUnread();
+    return subscribeToNotifications(authUser.id, { onChange: refreshUnread });
+  }, [signedIn, authUser?.id]);
+
   useEffect(() => {
     if (!signedIn || !services.notifications) return;
     const controller = new AbortController();
@@ -1378,27 +2670,38 @@ export default function App({ services = disconnectedServices }: { services?: Ap
       (items) => {
         if (controller.signal.aborted) return;
         try {
-          setNotificationUnread(validateNotifications(items).filter((item) => !item.read).length);
+          setNotificationUnread(
+            validateNotifications(items).filter((item) => !item.read).length,
+          );
         } catch {
           setNotificationUnread(0);
         }
       },
-      () => { if (!controller.signal.aborted) setNotificationUnread(0); },
+      () => {
+        if (!controller.signal.aborted) setNotificationUnread(0);
+      },
     );
     return () => controller.abort();
   }, [signedIn, services.notifications]);
+
   const returnToLogin = () => {
     setAuthEntryView("login");
     setAccessPage("login");
     setResetLink({ requested: false, token: null });
     if (parseResetLink(window.location.hash).requested)
-      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}`,
+      );
+    clearPasswordRecovery();
   };
 
   useEffect(() => {
     const query = window.matchMedia?.("(prefers-color-scheme: dark)");
     if (!query) return;
-    const onChange = (event: MediaQueryListEvent) => setSystemTheme(event.matches ? "dark" : "light");
+    const onChange = (event: MediaQueryListEvent) =>
+      setSystemTheme(event.matches ? "dark" : "light");
     query.addEventListener("change", onChange);
     return () => query.removeEventListener("change", onChange);
   }, []);
@@ -1411,7 +2714,6 @@ export default function App({ services = disconnectedServices }: { services?: Ap
     root.lang = language;
   }, [resolvedTheme, appearance.textSize, appearance.reduceMotion, language]);
 
-  // Persist only for the signed-in member; signing out or deleting must not rewrite storage.
   useEffect(() => {
     if (signedIn) saveSettings(settings);
   }, [settings, signedIn]);
@@ -1425,58 +2727,142 @@ export default function App({ services = disconnectedServices }: { services?: Ap
         ...current,
         [section]:
           typeof next === "function"
-            ? (next as (value: UserSettings[K]) => UserSettings[K])(current[section])
+            ? (next as (value: UserSettings[K]) => UserSettings[K])(
+                current[section],
+              )
             : next,
       })),
     [],
   );
 
+  const handleToggleLocationSharing = useCallback(
+    async (nextVisible: boolean) => {
+      setLocationBusy(true);
+      setLocationError(null);
+      try {
+        if (nextVisible) {
+          await updateLiveLocationWithLabel({ isSharing: true });
+        } else {
+          await setLocationSharing(false);
+        }
+        update("privacy", (current) => ({
+          ...current,
+          locationVisible: nextVisible,
+        }));
+        await loadMapMarkers();
+      } catch (err) {
+        setLocationError(
+          err instanceof Error
+            ? err.message
+            : "Could not update location sharing.",
+        );
+      } finally {
+        setLocationBusy(false);
+      }
+    },
+    [update, loadMapMarkers],
+  );
+
+  const handleToggleEventRsvp = useCallback(
+    async (eventId: string) => {
+      if (registeredEventIds.has(eventId)) {
+        await cancelEventRegistration(eventId);
+        setRegisteredEventIds((prev) => {
+          const next = new Set(prev);
+          next.delete(eventId);
+          return next;
+        });
+      } else {
+        await registerForEvent(eventId);
+        setRegisteredEventIds((prev) => new Set(prev).add(eventId));
+      }
+    },
+    [registeredEventIds],
+  );
+
   const saveSocialLinks = ({ alumniId, links }: AlumniSocialLinksRecord) =>
     setSocialLinksByAlumni((current) => ({ ...current, [alumniId]: links }));
-  const openPerson = (id: number) => {
-    setSelectedPerson(id);
+
+  const openPerson = (userId: string) => {
+    setSelectedPersonUserId(userId);
     setOverlay("person");
   };
-  const openChat = (id: number) => {
-    setSelectedPerson(id);
+
+  const openChat = (chat: ActiveChatTarget) => {
+    setActiveChat(chat);
     setOverlay("chat");
   };
+
+  const handleMessageUser = async (otherUserId: string) => {
+    const conversationId = await getOrCreateDirectConversation(otherUserId);
+    const match = directoryPeople.find((p) => p.userId === otherUserId);
+    let partnerName = match?.name ?? "MSGI Member";
+    let partnerAvatar: string | null = match?.image || null;
+    let partnerHeadline: string | null =
+      match?.headline || match?.company || "MSGI Alumni";
+
+    if (!match) {
+      const fetched = await getProfileById(otherUserId).catch(() => null);
+      if (fetched?.profile) {
+        partnerName = fetched.profile.full_name;
+        partnerAvatar = fetched.profile.avatar_url;
+        partnerHeadline =
+          fetched.profile.headline || fetched.profile.company || "MSGI Alumni";
+      }
+    }
+
+    setActiveChat({
+      conversationId,
+      partnerUserId: otherUserId,
+      partnerName,
+      partnerAvatar,
+      partnerHeadline,
+    });
+    setOverlay("chat");
+  };
+
   const openSettings = (route: SettingsRoute) => {
     setSettingsStack([route]);
     setOverlay("settings");
   };
-  const openNotificationTarget = (target: NotificationTarget): string | null => {
+
+  const openNotificationTarget = (
+    target: NotificationTarget,
+  ): string | null => {
     if (target.type === "profile") {
-      if (target.id === account.id) setOverlay("preview");
-      else if (people.some((person) => person.id === target.id)) openPerson(target.id);
-      else return "This profile is no longer available.";
+      if (target.id === account.id) {
+        setOverlay("preview");
+      } else {
+        const matchedUuid =
+          numericIdToUuid(target.id) ??
+          directoryPeople.find((p) => p.id === target.id)?.userId;
+        if (!matchedUuid) return "This profile is no longer available.";
+        openPerson(matchedUuid);
+      }
     } else if (target.type === "message") {
-      if (!conversations.some((conversation) => conversation.id === target.id))
-        return "This conversation is no longer available.";
-      openChat(target.id);
+      setOverlay("none");
+      setScreen("inbox");
     } else if (target.type === "feed") {
-      if (!feedPostExists(target.id)) return "This post is no longer available.";
       setFeedTarget(target.id);
       setScreen("feed");
       setOverlay("none");
     } else {
-      const ids = target.type === "event"
-        ? ["leaders-table", "career-storytelling"]
-        : ["zoho-senior-engineer", "freshworks-design-lead"];
-      if (!ids.includes(target.id)) return "This item is no longer available.";
       setEventTarget({ type: target.type, id: target.id });
       setOverlay("events");
     }
     return null;
   };
+
   const settingsBack = () => {
-    // Leaving the first Settings screen returns to wherever Settings was opened from.
     if (settingsStack.length <= 1) {
       setSettingsStack([]);
       setOverlay("none");
     } else setSettingsStack(settingsStack.slice(0, -1));
   };
-  const closePreview = () => setOverlay(settingsStack.length ? "settings" : "none");
+
+  const closePreview = () =>
+    setOverlay(settingsStack.length ? "settings" : "none");
+
   const editPrivacyFromPreview = () => {
     setSettingsStack((stack) => [...stack, "privacy"]);
     setOverlay("settings");
@@ -1493,7 +2879,10 @@ export default function App({ services = disconnectedServices }: { services?: Ap
     setSignedIn(true);
     returnToLogin();
   };
-  const signIn = (result: Extract<MembershipSession, { status: "verified" }>) => {
+
+  const signIn = (
+    result: Extract<MembershipSession, { status: "verified" }>,
+  ) => {
     const session = requireVerified(result);
     setAccount(session.account);
     setSettings(withCurrentSession(loadSettings(session.account), true));
@@ -1504,29 +2893,47 @@ export default function App({ services = disconnectedServices }: { services?: Ap
     setSignedIn(true);
     returnToLogin();
   };
+
   const logout = async (notice?: string) => {
-    if (services.membershipAuth) await services.membershipAuth.signOut(new AbortController().signal);
+    if (services.membershipAuth)
+      await services.membershipAuth.signOut(new AbortController().signal);
     setSettings((current) => ({
       ...current,
       security: {
         ...current.security,
-        sessions: current.security.sessions.filter((session) => !session.current),
+        sessions: current.security.sessions.filter(
+          (session) => !session.current,
+        ),
       },
     }));
     setSignedIn(false);
     setScreen("home");
     setOverlay("none");
     setSettingsStack([]);
+    setActiveChat(null);
+    setInboxUnread(0);
     setAuthNotice(notice ?? null);
     returnToLogin();
     setNotificationUnread(0);
   };
+
   const deleteAccount = () => {
     clearStoredSettings(account.id);
     setSocialLinksByAlumni(({ [account.id]: _removed, ...rest }) => rest);
     setSettings(createDefaultSettings(account));
-    logout(t("delete.notice"));
+    void logout(t("delete.notice"));
   };
+
+  const reportablePeople: ReportablePerson[] = useMemo(
+    () =>
+      directoryPeople.map(({ id, name, dept, year }) => ({
+        id,
+        name,
+        dept,
+        year,
+      })),
+    [directoryPeople],
+  );
 
   const profileUrl = useMemo(
     () =>
@@ -1539,31 +2946,38 @@ export default function App({ services = disconnectedServices }: { services?: Ap
     [settings.account.id, settings.account.fullName],
   );
 
+  const sharedPersonMatch =
+    pendingProfileId === null
+      ? null
+      : (directoryPeople.find((person) => person.id === pendingProfileId) ??
+        null);
+
   const sharedTarget =
     pendingProfileId === null
       ? null
       : pendingProfileId === account.id
         ? "self"
-        : people.some((person) => person.id === pendingProfileId)
+        : sharedPersonMatch
           ? "person"
           : "missing";
 
-  // Shared links open once the visitor is signed in, then the URL is cleaned up.
   useEffect(() => {
     if (!signedIn || pendingProfileId === null) return;
     if (sharedTarget === "self") setOverlay("preview");
-    else if (sharedTarget === "person") {
-      setSelectedPerson(pendingProfileId);
+    else if (sharedTarget === "person" && sharedPersonMatch) {
+      setSelectedPersonUserId(sharedPersonMatch.userId);
       setOverlay("person");
     } else setOverlay("unavailable");
     setSettingsStack([]);
     setPendingProfileId(null);
     removeSharedProfileParam();
-  }, [signedIn, pendingProfileId, sharedTarget]);
+  }, [signedIn, pendingProfileId, sharedTarget, sharedPersonMatch]);
 
   if (!signedIn || resetLink.requested) {
     const showPublicProfile =
-      sharedTarget === "self" && privacy.profileVisibility === "public" && !publicViewDismissed;
+      sharedTarget === "self" &&
+      privacy.profileVisibility === "public" &&
+      !publicViewDismissed;
     const linkNotice =
       sharedTarget === "missing"
         ? t("link.invalid")
@@ -1576,19 +2990,31 @@ export default function App({ services = disconnectedServices }: { services?: Ap
       <div className="app-stage">
         <div className="phone-shell">
           {accessPage === "forgot" ? (
-            <ForgotPassword key={resetLink.requested ? resetLink.token ?? "invalid-reset" : "request-reset"}
-              service={services.auth} resetRequested={resetLink.requested}
-              token={resetLink.token} onLogin={() => {
-                if (signedIn) logout();
+            <ForgotPassword
+              key={
+                resetLink.requested
+                  ? (resetLink.token ?? "invalid-reset")
+                  : "request-reset"
+              }
+              service={services.auth}
+              resetRequested={resetLink.requested}
+              token={resetLink.token}
+              onLogin={() => {
+                if (signedIn) void logout();
                 else returnToLogin();
-              }} />
+              }}
+            />
           ) : accessPage === "support" ? (
-            <SupportPage service={services.support} onBack={returnToLogin} onReturn={returnToLogin} />
+            <SupportPage
+              service={services.support}
+              onBack={returnToLogin}
+              onReturn={returnToLogin}
+            />
           ) : showPublicProfile ? (
             <ProfilePreview
               account={settings.account}
               privacy={privacy}
-              headline={ownHeadline}
+              headline={liveHeadline}
               audience="public"
               t={t}
               onBack={() => {
@@ -1598,36 +3024,65 @@ export default function App({ services = disconnectedServices }: { services?: Ap
               onSignIn={() => setPublicViewDismissed(true)}
             />
           ) : (
-            <AuthFlow service={services.membershipAuth} initialView={authEntryView} onVerified={signIn} notice={linkNotice ?? authNotice}
-              onPreview={services.membershipAuth ? undefined : openWebsitePreview}
+            <AuthFlow
+              service={services.membershipAuth}
+              initialView={authEntryView}
+              onVerified={signIn}
+              notice={linkNotice ?? authNotice}
+              onPreview={
+                services.membershipAuth ? undefined : openWebsitePreview
+              }
               onForgotPassword={() => setAccessPage("forgot")}
-              onSupport={() => setAccessPage("support")} />
+              onSupport={() => setAccessPage("support")}
+            />
           )}
         </div>
         <div className="desktop-note">
           <Logo />
           <h1>A private network for a lifetime of opportunity.</h1>
           <p>
-            MSGI One connects verified alumni through meaningful introductions, trusted career
-            opportunities and shared institutional pride.
+            MSGI One connects verified alumni through meaningful introductions,
+            trusted career opportunities and shared institutional pride.
           </p>
           <span>Designed for the MSGI alumni community</span>
         </div>
       </div>
     );
   }
+
   let content: ReactNode;
   if (overlay === "notifications")
     content = (
-      <NotificationsPage service={services.notifications}
-        onBack={() => setOverlay("none")} onNavigate={openNotificationTarget}
-        onUnreadChange={setNotificationUnread} />
+      <NotificationsPage
+        service={services.notifications}
+        onBack={() => setOverlay("none")}
+        onNavigate={openNotificationTarget}
+        onUnreadChange={setNotificationUnread}
+      />
+    );
+  else if (overlay === "admin" && isAdmin)
+    content = (
+      <Suspense
+        fallback={
+          <div
+            className="screen flex items-center justify-center"
+            role="status"
+          >
+            Loading Admin Console…
+          </div>
+        }
+      >
+        <AdminScreen onBack={() => setOverlay("none")} />
+      </Suspense>
     );
   else if (overlay === "settings" && settingsStack.length)
     content = (
       <Suspense
         fallback={
-          <div className="screen flex items-center justify-center" role="status">
+          <div
+            className="screen flex items-center justify-center"
+            role="status"
+          >
             {t("settings.loading")}
           </div>
         }
@@ -1642,13 +3097,16 @@ export default function App({ services = disconnectedServices }: { services?: Ap
           systemTheme={systemTheme}
           navigate={(route) => setSettingsStack((stack) => [...stack, route])}
           back={settingsBack}
-          logout={logout}
+          logout={() => void logout()}
           deleteAccount={deleteAccount}
           previewProfile={() => setOverlay("preview")}
           profileUrl={profileUrl}
           reportablePeople={reportablePeople}
           supportService={services.support}
-          returnToApp={() => { setOverlay("none"); setSettingsStack([]); }}
+          returnToApp={() => {
+            setOverlay("none");
+            setSettingsStack([]);
+          }}
         />
       </Suspense>
     );
@@ -1658,7 +3116,7 @@ export default function App({ services = disconnectedServices }: { services?: Ap
         account={settings.account}
         privacy={privacy}
         socialLinks={socialLinksByAlumni[currentAlumniId]}
-        headline={ownHeadline}
+        headline={liveHeadline}
         audience="owner"
         t={t}
         onBack={closePreview}
@@ -1667,35 +3125,50 @@ export default function App({ services = disconnectedServices }: { services?: Ap
     );
   else if (overlay === "unavailable")
     content = <ProfileUnavailable t={t} onBack={() => setOverlay("none")} />;
-  else if (overlay === "person")
+  else if (overlay === "person" && selectedPersonUserId)
     content = (
       <PersonProfile
-        id={selectedPerson}
-        socialLinks={socialLinksByAlumni[selectedPerson]}
+        userId={selectedPersonUserId}
+        directoryPeople={directoryPeople}
+        socialLinks={socialLinksByAlumni[uuidToNumericId(selectedPersonUserId)]}
         onBack={() => setOverlay("none")}
-        message={() => setOverlay("chat")}
+        onMessageUser={handleMessageUser}
       />
     );
-  else if (overlay === "chat")
+  else if (overlay === "chat" && activeChat)
     content = (
       <ChatScreen
-        store={messaging}
-        id={selectedPerson}
+        chat={activeChat}
         onBack={() => setOverlay("none")}
-        viewProfile={() => setOverlay("person")}
+        viewProfile={() => {
+          if (activeChat.partnerUserId) openPerson(activeChat.partnerUserId);
+          else setOverlay("none");
+        }}
       />
     );
   else if (overlay === "events")
-    content = <EventsScreen destination={eventTarget} onBack={() => {
-      setEventTarget(null); setOverlay("none");
-    }} />;
+    content = (
+      <EventsScreen
+        destination={eventTarget}
+        events={events}
+        opportunities={opportunities}
+        registeredEventIds={registeredEventIds}
+        onToggleEventRsvp={handleToggleEventRsvp}
+        onBack={() => {
+          setEventTarget(null);
+          setOverlay("none");
+        }}
+      />
+    );
   else if (overlay === "edit")
     content = (
       <EditProfile
         alumniId={currentAlumniId}
         account={settings.account}
+        liveProfile={authProfile}
         socialLinks={socialLinksByAlumni[currentAlumniId]}
         onSaveSocialLinks={saveSocialLinks}
+        onProfileSaved={refreshProfile}
         onBack={() => setOverlay("none")}
       />
     );
@@ -1707,6 +3180,12 @@ export default function App({ services = disconnectedServices }: { services?: Ap
         openEvents={() => setOverlay("events")}
         profile={mainProfile}
         onProfile={() => setScreen("profile")}
+        directoryPeople={directoryPeople}
+        nearbyCount={mapMarkers.length}
+        opportunities={opportunities}
+        events={events}
+        registeredEventIds={registeredEventIds}
+        onToggleEventRsvp={handleToggleEventRsvp}
       />
     );
   else if (screen === "directory")
@@ -1715,6 +3194,11 @@ export default function App({ services = disconnectedServices }: { services?: Ap
         openPerson={openPerson}
         profile={mainProfile}
         onProfile={() => setScreen("profile")}
+        directoryPeople={directoryPeople}
+        departments={departments}
+        loading={directoryLoading}
+        error={directoryError}
+        onRetry={() => void loadDirectoryData()}
       />
     );
   else if (screen === "map")
@@ -1723,15 +3207,25 @@ export default function App({ services = disconnectedServices }: { services?: Ap
         openPerson={openPerson}
         profile={mainProfile}
         onProfile={() => setScreen("profile")}
+        markers={mapMarkers}
+        onRefreshMarkers={loadMapMarkers}
+        onEnableLocation={handleToggleLocationSharing}
       />
     );
   else if (screen === "feed")
-    content = <CommunityFeed profile={mainProfile} onProfile={() => setScreen("profile")} focusPostId={feedTarget} onCreationChange={setFeedCreationOpen} />;
+    content = (
+      <CommunityFeed
+        profile={mainProfile}
+        onProfile={() => setScreen("profile")}
+        focusPostId={feedTarget}
+        onCreationChange={setFeedCreationOpen}
+      />
+    );
   else if (screen === "inbox")
     content = (
       <InboxScreen
         openChat={openChat}
-        store={messaging}
+        onUnreadTotalChange={setInboxUnread}
         profile={mainProfile}
         onProfile={() => setScreen("profile")}
       />
@@ -1740,38 +3234,52 @@ export default function App({ services = disconnectedServices }: { services?: Ap
     content = (
       <ProfileScreen
         account={settings.account}
+        headline={liveHeadline}
+        isAdmin={isAdmin}
         locationVisible={privacy.locationVisible}
-        setLocationVisible={(locationVisible) =>
-          update("privacy", (current) => ({ ...current, locationVisible }))
-        }
+        locationBusy={locationBusy}
+        locationError={locationError}
+        setLocationVisible={(next) => void handleToggleLocationSharing(next)}
         openSettings={openSettings}
+        openAdmin={() => setOverlay("admin")}
         edit={() => setOverlay("edit")}
       />
     );
+
   return (
-    <NotificationNavigation.Provider value={{
-      open: () => setOverlay("notifications"), unread: notificationUnread,
-    }}>
-    <div className="app-stage app-stage--signed">
-      <div className="phone-shell">
-        {content}
-        {overlay === "none" && !(screen === "feed" && feedCreationOpen) && <BottomNav screen={screen} setScreen={setScreen} t={t} />}
-      </div>
-      <div className="desktop-note">
-        <Logo />
-        <h1>
-          Your MSGI community,
-          <br />
-          always within reach.
-        </h1>
-        <p>Explore the interactive prototype in the mobile canvas.</p>
-        <div className="desktop-pills">
-          <span>Verified network</span>
-          <span>Privacy first</span>
-          <span>Career focused</span>
+    <NotificationNavigation.Provider
+      value={{
+        open: () => setOverlay("notifications"),
+        unread: notificationUnread,
+      }}
+    >
+      <div className="app-stage app-stage--signed">
+        <div className="phone-shell">
+          {content}
+          {overlay === "none" && !(screen === "feed" && feedCreationOpen) && (
+            <BottomNav
+              screen={screen}
+              setScreen={setScreen}
+              t={t}
+              inboxUnread={inboxUnread}
+            />
+          )}
+        </div>
+        <div className="desktop-note">
+          <Logo />
+          <h1>
+            Your MSGI community,
+            <br />
+            always within reach.
+          </h1>
+          <p>MSGI One · Live Supabase Alumni Network</p>
+          <div className="desktop-pills">
+            <span>Verified network</span>
+            <span>Privacy first</span>
+            <span>Career focused</span>
+          </div>
         </div>
       </div>
-    </div>
     </NotificationNavigation.Provider>
   );
 }
