@@ -1,4 +1,5 @@
 import { requireAuthenticatedUser, supabase } from './supabase';
+import { reverseGeocodeCoords } from './maps';
 
 export interface LiveLocationProfile {
   user_id: string;
@@ -136,4 +137,46 @@ export function subscribeToLiveLocations(
   return () => {
     void supabase.removeChannel(channel);
   };
+}
+
+export interface UpdateLiveLocationWithLabelInput {
+  latitude?: number;
+  longitude?: number;
+  isSharing?: boolean;
+  fallbackLabel?: string;
+}
+
+/**
+ * Enhanced location update helper that resolves coordinates (or device GPS),
+ * reverses geocodes to a human-readable city/neighborhood label via Google Maps,
+ * and upserts the location into public.live_locations.
+ */
+export async function updateLiveLocationWithLabel(
+  input?: UpdateLiveLocationWithLabelInput
+): Promise<LiveLocationRecord> {
+  let lat = input?.latitude;
+  let lng = input?.longitude;
+
+  if (typeof lat !== 'number' || typeof lng !== 'number') {
+    const coords = await getDeviceCoordinates();
+    lat = coords.latitude;
+    lng = coords.longitude;
+  }
+
+  let label: string = input?.fallbackLabel || 'Nearby';
+  try {
+    const resolved = await reverseGeocodeCoords(lat, lng);
+    if (resolved && resolved.trim().length > 0) {
+      label = resolved.trim();
+    }
+  } catch {
+    // Keep fallback label on any failure
+  }
+
+  return updateLiveLocation({
+    latitude: lat,
+    longitude: lng,
+    isSharing: input?.isSharing ?? true,
+    locationLabel: label,
+  });
 }

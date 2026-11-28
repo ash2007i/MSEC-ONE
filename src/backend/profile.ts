@@ -25,6 +25,9 @@ export interface Profile {
   linkedin_url: string | null;
   created_at: string;
   updated_at: string;
+  institution_code?: string | null;
+  walkthrough_completed?: boolean;
+  walkthrough_completed_at?: string | null;
 }
 
 export interface ProfileDetails {
