@@ -27,6 +27,8 @@ interface AuthContextValue {
   isAdmin: boolean;
   loading: boolean;
   refreshProfile: () => Promise<void>;
+  isPasswordRecovery: boolean;
+  clearPasswordRecovery: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -36,6 +38,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [fullProfile, setFullProfile] = useState<FullProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [profileLoading, setProfileLoading] = useState(false);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
+
+  const clearPasswordRecovery = useCallback(() => {
+    setIsPasswordRecovery(false);
+  }, []);
 
   const loadProfile = useCallback(async () => {
     setProfileLoading(true);
@@ -64,10 +71,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (active) setAuthLoading(false);
       });
 
-    const unsubscribe = onAuthStateChange((_event, nextSession) => {
+    const unsubscribe = onAuthStateChange((event, nextSession) => {
       if (!active) return;
       setSession(nextSession);
       setAuthLoading(false);
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      } else if (event === 'SIGNED_OUT') {
+        setIsPasswordRecovery(false);
+      }
     });
 
     return () => {
@@ -99,6 +111,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isAdmin: profile?.role === 'admin',
     loading: authLoading || profileLoading,
     refreshProfile: loadProfile,
+    isPasswordRecovery,
+    clearPasswordRecovery,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

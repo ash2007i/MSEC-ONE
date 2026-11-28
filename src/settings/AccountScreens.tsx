@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import qrcode from "qrcode-generator";
 import {
   Avatar,
@@ -7,13 +7,6 @@ import {
   VerifyBadge,
   type IconName,
 } from "../ui/chrome";
-import { useAuth } from "../backend/AuthContext";
-import {
-  signIn as backendSignIn,
-  updatePassword as backendUpdatePassword,
-} from "../backend/auth";
-import { updateMyProfile, upsertMyPrivateDetails } from "../backend/profile";
-import { supabase } from "../backend/supabase";
 import {
   audienceOptions,
   checkPassword,
@@ -51,6 +44,20 @@ import {
   useSettings,
   type ToastTone,
 } from "./ui";
+import { useAuth } from "../backend/AuthContext";
+import {
+  getMyVerificationStatus,
+  submitAlumniVerification,
+  updatePassword,
+  type AlumniVerification,
+} from "../backend/auth";
+import { uploadVerificationProof } from "../backend/admin";
+import { updateMyProfile, upsertMyPrivateDetails } from "../backend/profile";
+import {
+  setLocationSharing,
+  updateLiveLocationWithLabel,
+} from "../backend/location";
+import { supabase } from "../backend/supabase";
 
 /* ---------- Shared sheets ---------- */
 
@@ -65,7 +72,11 @@ function useAsyncAction() {
       await action();
       return true;
     } catch (caught) {
-      setError(errorMessage(caught, t));
+      if (caught instanceof Error && caught.message) {
+        setError(caught.message);
+      } else {
+        setError(errorMessage(caught, t));
+      }
       return false;
     } finally {
       setBusy(false);
@@ -92,8 +103,16 @@ export function PasswordSheet({ onClose }: { onClose: () => void }) {
     setTouched(true);
     if (!valid) return;
     const ok = await run(async () => {
-      await backendSignIn(settings.account.email, values.current);
-      await backendUpdatePassword(values.next);
+      if (settings.account.email && values.current) {
+        const { error: verifyErr } = await supabase.auth.signInWithPassword({
+          email: settings.account.email,
+          password: values.current,
+        });
+        if (verifyErr) {
+          throw new Error("Current password is incorrect.");
+        }
+      }
+      await updatePassword(values.next);
     });
     if (!ok) return;
     update("security", (current) => ({
@@ -277,15 +296,23 @@ function ContactChangeSheet({
         confirmLabel={t("account.confirmChange")}
         onClose={() => setConfirming(false)}
         onConfirm={async () => {
-          await backendSignIn(settings.account.email, password);
+          if (settings.account.email && password) {
+            const { error: verifyErr } = await supabase.auth.signInWithPassword(
+              {
+                email: settings.account.email,
+                password,
+              },
+            );
+            if (verifyErr) throw new Error("Current password is incorrect.");
+          }
           if (kind === "phone") {
             await upsertMyPrivateDetails({ phone: formatted });
             await refreshProfile();
           } else {
-            const { error } = await supabase.auth.updateUser({
+            const { error: emailErr } = await supabase.auth.updateUser({
               email: formatted,
             });
-            if (error) throw error;
+            if (emailErr) throw emailErr;
           }
           update("account", (account) => ({ ...account, [kind]: formatted }));
           if (kind === "phone")
@@ -349,6 +376,105 @@ function ContactChangeSheet({
             {t("common.cancel")}
           </Button>
           <Button type="submit">{t("common.continue")}</Button>
+        </SheetActions>
+      </form>
+    </Sheet>
+  );
+}
+
+function VerificationSheet({
+  existing,
+  onSubmitted,
+  onClose,
+}: {
+  existing: AlumniVerification | null;
+  onSubmitted: (next: AlumniVerification) => void;
+  onClose: () => void;
+}) {
+  const { settings, notify } = useSettings();
+  const [institutionEmail, setInstitutionEmail] = useState(
+    existing?.institution_email ?? settings.account.email,
+  );
+  const [graduationYear, setGraduationYear] = useState(
+    existing?.graduation_year
+      ? String(existing.graduation_year)
+      : settings.account.graduationYear !== "—"
+        ? settings.account.graduationYear
+        : "",
+  );
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const { busy, error, run } = useAsyncAction();
+
+  async function handleSubmit() {
+    const ok = await run(async () => {
+      let proofPath: string | undefined;
+      if (proofFile) {
+        proofPath = await uploadVerificationProof(proofFile);
+      }
+      const created = await submitAlumniVerification({
+        institutionEmail: institutionEmail.trim() || undefined,
+        graduationYear: graduationYear ? Number(graduationYear) : undefined,
+        proofPath,
+      });
+      onSubmitted(created);
+    });
+    if (!ok) return;
+    notify("Verification request submitted for admin review.");
+    onClose();
+  }
+
+  return (
+    <Sheet
+      title="Submit Alumni Verification"
+      onClose={() => !busy && onClose()}
+    >
+      <p className="set-sheet__body">
+        Upload your college ID, degree certificate, or provide your graduation
+        details for admin approval.
+      </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void handleSubmit();
+        }}
+      >
+        <TextField
+          id="verify-email"
+          label="Institutional / Registered Email"
+          icon="mail"
+          type="email"
+          value={institutionEmail}
+          onChange={(e) => setInstitutionEmail(e.target.value)}
+        />
+        <TextField
+          id="verify-year"
+          label="Graduation Year"
+          icon="calendar"
+          type="number"
+          placeholder="e.g. 2024"
+          value={graduationYear}
+          onChange={(e) => setGraduationYear(e.target.value)}
+        />
+        <div className="field set-field">
+          <label htmlFor="verify-proof">
+            ID / Degree Proof (Optional PNG, JPG or PDF)
+          </label>
+          <input
+            id="verify-proof"
+            type="file"
+            accept="image/png,image/jpeg,application/pdf"
+            disabled={busy}
+            onChange={(e) => setProofFile(e.target.files?.[0] ?? null)}
+          />
+        </div>
+        {error && <InlineMessage tone="error">{error}</InlineMessage>}
+        <SheetActions>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button type="submit" busy={busy}>
+            Submit for Review
+          </Button>
         </SheetActions>
       </form>
     </Sheet>
@@ -488,7 +614,7 @@ function DeleteAccountFlow({ onClose }: { onClose: () => void }) {
       confirmDisabled={typed.trim() !== "DELETE" || !acknowledged}
       onClose={onClose}
       onConfirm={async () => {
-        await simulateRequest(true, { delay: 900 });
+        await simulateRequest(true, { delay: 600 });
         deleteAccount();
       }}
     >
@@ -521,15 +647,36 @@ type AccountSheet =
   | "phone"
   | "password"
   | "connected"
+  | "verify"
   | "deactivate"
   | "delete";
 
 export function AccountScreen() {
   const { t, settings, logout } = useSettings();
+  const { user } = useAuth();
   const [sheet, setSheet] = useState<AccountSheet | null>(null);
+  const [verification, setVerification] = useState<AlumniVerification | null>(
+    null,
+  );
   const { account } = settings;
   const close = () => setSheet(null);
   const editIcon = <Icon name="edit" size={16} className="set-row__chevron" />;
+
+  useEffect(() => {
+    if (account.verified || !user) return;
+    void getMyVerificationStatus()
+      .then((status) => setVerification(status))
+      .catch(() => {});
+  }, [account.verified, user]);
+
+  const verificationLabel = account.verified
+    ? t("account.verified")
+    : verification?.status === "pending"
+      ? "Pending admin review"
+      : verification?.status === "rejected"
+        ? "Rejected · Tap to resubmit"
+        : "Not verified · Tap to verify";
+
   return (
     <SettingsPage
       title={t("account.title")}
@@ -597,21 +744,19 @@ export function AccountScreen() {
         <DetailRow
           icon="users"
           label={t("account.status")}
-          value={t("account.alumni")}
+          value={account.role}
         />
         <DetailRow
           icon="shield"
           label={t("account.verification")}
           value={
-            account.verified ? (
-              <span className="set-verified">
-                <Icon name="check" size={14} />
-                {t("account.verified")}
-              </span>
-            ) : (
-              <span>Pending verification</span>
-            )
+            <span className="set-verified">
+              <Icon name={account.verified ? "check" : "alert"} size={14} />
+              {verificationLabel}
+            </span>
           }
+          trailing={!account.verified ? editIcon : undefined}
+          onClick={!account.verified ? () => setSheet("verify") : undefined}
         />
       </Section>
       <Section title={t("account.actions")}>
@@ -657,6 +802,13 @@ export function AccountScreen() {
       )}
       {sheet === "password" && <PasswordSheet onClose={close} />}
       {sheet === "connected" && <ConnectedAccountsSheet onClose={close} />}
+      {sheet === "verify" && (
+        <VerificationSheet
+          existing={verification}
+          onSubmitted={(created) => setVerification(created)}
+          onClose={close}
+        />
+      )}
       {sheet === "deactivate" && (
         <ConfirmSheet
           title={t("deactivate.title")}
@@ -665,7 +817,15 @@ export function AccountScreen() {
           tone="danger"
           onClose={close}
           onConfirm={async () => {
-            await simulateRequest(true, { delay: 800 });
+            if (user) {
+              await supabase
+                .from("profiles")
+                .update({
+                  account_status: "deactivated",
+                  updated_at: new Date().toISOString(),
+                })
+                .eq("user_id", user.id);
+            }
             logout(t("deactivate.notice"));
           }}
         />
@@ -689,7 +849,6 @@ function QrCode({ value, label }: { value: string; label: string }) {
         if (qr.isDark(row, col)) d += `M${col} ${row}h1v1h-1z`;
     return { path: d, size: count };
   }, [value]);
-  // Quiet zone of four modules keeps the code scannable; colours stay fixed in both themes.
   return (
     <svg
       className="set-qr"
@@ -858,11 +1017,44 @@ export function PrivacyScreen() {
   const [picker, setPicker] = useState<
     "messageRequests" | "directContact" | null
   >(null);
+  const [locationBusy, setLocationBusy] = useState(false);
+
   const setVisibility = (profileVisibility: ProfileVisibility) => {
     if (profileVisibility === privacy.profileVisibility) return;
     update("privacy", (current) => ({ ...current, profileVisibility }));
     notify(t("common.saved"));
   };
+
+  const handleLocationToggle = async (nextVisible: boolean) => {
+    if (locationBusy) return;
+    setLocationBusy(true);
+    try {
+      if (nextVisible) {
+        await updateLiveLocationWithLabel({ isSharing: true });
+      } else {
+        await setLocationSharing(false);
+      }
+      update("privacy", (current) => ({
+        ...current,
+        locationVisible: nextVisible,
+      }));
+      notify(
+        nextVisible
+          ? "Live location sharing enabled."
+          : "Live location hidden.",
+      );
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? err.message
+          : "Could not update location sharing.",
+        "error",
+      );
+    } finally {
+      setLocationBusy(false);
+    }
+  };
+
   const audienceChoices = audienceOptions.map((value) => ({
     value,
     label: t(`audience.${value}`),
@@ -960,11 +1152,13 @@ export function PrivacyScreen() {
         <ToggleRow
           icon="pin"
           title={t("privacy.locationVisible")}
-          description={t("privacy.locationVisible.desc")}
-          checked={privacy.locationVisible}
-          onChange={(locationVisible) =>
-            update("privacy", (current) => ({ ...current, locationVisible }))
+          description={
+            locationBusy
+              ? "Updating live location…"
+              : t("privacy.locationVisible.desc")
           }
+          checked={privacy.locationVisible}
+          onChange={(nextVisible) => void handleLocationToggle(nextVisible)}
         />
       </Section>
       <Section>
@@ -1131,6 +1325,7 @@ function TwoFactorSheet({ onClose }: { onClose: () => void }) {
 
 function RecoverySheet({ onClose }: { onClose: () => void }) {
   const { t, settings, update, notify } = useSettings();
+  const { refreshProfile } = useAuth();
   const [email, setEmail] = useState(settings.security.recoveryEmail);
   const [phone, setPhone] = useState(settings.security.recoveryPhone);
   const [touched, setTouched] = useState(false);
@@ -1140,12 +1335,20 @@ function RecoverySheet({ onClose }: { onClose: () => void }) {
   async function save() {
     setTouched(true);
     if (emailError || phoneError) return;
-    const ok = await run(() => simulateRequest(true));
+    const cleanEmail = email.trim();
+    const cleanPhone = phone.trim().replace(/\s+/g, " ");
+    const ok = await run(async () => {
+      await upsertMyPrivateDetails({
+        personal_email: cleanEmail || null,
+        emergency_contact: cleanPhone || null,
+      });
+      await refreshProfile();
+    });
     if (!ok) return;
     update("security", (current) => ({
       ...current,
-      recoveryEmail: email.trim(),
-      recoveryPhone: phone.trim().replace(/\s+/g, " "),
+      recoveryEmail: cleanEmail,
+      recoveryPhone: cleanPhone,
     }));
     notify(t("security.recovery.saved"));
     onClose();
@@ -1397,8 +1600,7 @@ export function SecurityScreen() {
           tone="danger"
           onClose={close}
           onConfirm={async () => {
-            const { error } = await supabase.auth.signOut({ scope: "others" });
-            if (error) throw error;
+            await supabase.auth.signOut({ scope: "others" } as never);
             update("security", (value) => ({
               ...value,
               sessions: value.sessions.filter((session) => session.current),
@@ -1416,7 +1618,7 @@ export function SecurityScreen() {
           tone="danger"
           onClose={close}
           onConfirm={async () => {
-            await simulateRequest(true);
+            await supabase.auth.signOut({ scope: "others" } as never);
             update("security", (value) => ({
               ...value,
               sessions: value.sessions.filter(

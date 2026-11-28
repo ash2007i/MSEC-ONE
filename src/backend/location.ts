@@ -1,6 +1,5 @@
 import { requireAuthenticatedUser, supabase } from './supabase';
-import { Capacitor } from '@capacitor/core';
-import { Geolocation } from '@capacitor/geolocation';
+import { reverseGeocodeCoords } from './maps';
 
 export interface LiveLocationProfile {
   user_id: string;
@@ -22,33 +21,10 @@ export interface LiveLocationRecord {
   profile?: LiveLocationProfile | null;
 }
 
-export async function getDeviceCoordinates(): Promise<{
+export function getDeviceCoordinates(): Promise<{
   latitude: number;
   longitude: number;
 }> {
-  if (Capacitor.isNativePlatform()) {
-    const perms = await Geolocation.checkPermissions();
-    if (perms.location !== 'granted' && perms.coarseLocation !== 'granted') {
-      const requested = await Geolocation.requestPermissions();
-      if (
-        requested.location !== 'granted' &&
-        requested.coarseLocation !== 'granted'
-      ) {
-        throw new Error('Location permission denied.');
-      }
-    }
-
-    const pos = await Geolocation.getCurrentPosition({
-      enableHighAccuracy: true,
-      timeout: 10000,
-    });
-
-    return {
-      latitude: pos.coords.latitude,
-      longitude: pos.coords.longitude,
-    };
-  }
-
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) {
       reject(new Error('Geolocation is not supported on this device.'));
@@ -62,7 +38,7 @@ export async function getDeviceCoordinates(): Promise<{
           longitude: pos.coords.longitude,
         }),
       (err) => reject(new Error(err.message || 'Location permission denied.')),
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
     );
   });
 }
@@ -161,4 +137,46 @@ export function subscribeToLiveLocations(
   return () => {
     void supabase.removeChannel(channel);
   };
+}
+
+export interface UpdateLiveLocationWithLabelInput {
+  latitude?: number;
+  longitude?: number;
+  isSharing?: boolean;
+  fallbackLabel?: string;
+}
+
+/**
+ * Enhanced location update helper that resolves coordinates (or device GPS),
+ * reverses geocodes to a human-readable city/neighborhood label via Google Maps,
+ * and upserts the location into public.live_locations.
+ */
+export async function updateLiveLocationWithLabel(
+  input?: UpdateLiveLocationWithLabelInput
+): Promise<LiveLocationRecord> {
+  let lat = input?.latitude;
+  let lng = input?.longitude;
+
+  if (typeof lat !== 'number' || typeof lng !== 'number') {
+    const coords = await getDeviceCoordinates();
+    lat = coords.latitude;
+    lng = coords.longitude;
+  }
+
+  let label: string = input?.fallbackLabel || 'Nearby';
+  try {
+    const resolved = await reverseGeocodeCoords(lat, lng);
+    if (resolved && resolved.trim().length > 0) {
+      label = resolved.trim();
+    }
+  } catch {
+    // Keep fallback label on any failure
+  }
+
+  return updateLiveLocation({
+    latitude: lat,
+    longitude: lng,
+    isSharing: input?.isSharing ?? true,
+    locationLabel: label,
+  });
 }

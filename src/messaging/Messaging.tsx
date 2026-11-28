@@ -6,6 +6,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { ChatIcon, type ChatIconName } from "./ChatIcon";
+import { EmojiPicker } from "./EmojiPicker";
+import { useAnimatedDismiss } from "../ui/motion";
 import { useAuth } from "../backend/AuthContext";
 import {
   deleteMessage,
@@ -19,30 +22,25 @@ import {
   type ChatMessage,
   type InboxConversation,
 } from "../backend/messaging";
-import { listAlumniDirectory, type Profile } from "../backend/profile";
+import {
+  listAlumniDirectory,
+  type AcademicRecord,
+  type Profile,
+} from "../backend/profile";
 import { supabase } from "../backend/supabase";
-import { ChatIcon, type ChatIconName } from "./ChatIcon";
-import { EmojiPicker } from "./EmojiPicker";
 import "./messaging.css";
 
-function initialsOf(name: string): string {
-  return (
-    name
-      .trim()
-      .split(/\s+/)
-      .slice(0, 2)
-      .map((part) => part.charAt(0).toUpperCase())
-      .join("") || "M"
-  );
-}
+export type ActiveChatTarget = {
+  conversationId: string;
+  partnerUserId: string | null;
+  partnerName: string;
+  partnerAvatar: string | null;
+  partnerHeadline: string | null;
+};
 
-function formatMessageTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
+type DirectoryMember = Profile & { academicRecords: AcademicRecord[] };
 
-function formatInboxTime(iso: string): string {
+function formatChatTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const now = new Date();
@@ -50,11 +48,24 @@ function formatInboxTime(iso: string): string {
     date.getDate() === now.getDate() &&
     date.getMonth() === now.getMonth() &&
     date.getFullYear() === now.getFullYear();
-  if (sameDay) return formatMessageTime(iso);
+  if (sameDay) {
+    return date.toLocaleTimeString("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  }
   return date.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 }
 
-function MemberAvatar({
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "M";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function LiveAvatar({
   name,
   image,
   small = false,
@@ -64,27 +75,19 @@ function MemberAvatar({
   small?: boolean;
 }) {
   return (
-    <span className={`msg-avatar ${small ? "msg-avatar--small" : ""}`}>
-      {image ? (
-        <img src={image} alt="" />
-      ) : (
-        <span
-          aria-hidden
-          style={{
-            width: "100%",
-            height: "100%",
-            borderRadius: "50%",
-            display: "grid",
-            placeItems: "center",
-            background: "linear-gradient(135deg, #1e3a8a, #2563eb)",
-            color: "#ffffff",
-            fontWeight: 700,
-            fontSize: small ? 13 : 16,
-          }}
-        >
-          {initialsOf(name)}
-        </span>
-      )}
+    <span
+      className={`msg-avatar ${small ? "msg-avatar--small" : ""}`}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "#27446a",
+        color: "#ffffff",
+        fontWeight: 700,
+        fontSize: small ? "0.74rem" : "0.88rem",
+      }}
+    >
+      {image ? <img src={image} alt="" /> : getInitials(name)}
     </span>
   );
 }
@@ -127,9 +130,53 @@ function Dialog({
   children: ReactNode;
   className?: string;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const dismiss = useAnimatedDismiss(ref, onClose);
+  const closeRef = useRef(dismiss);
+  closeRef.current = dismiss;
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const selector =
+      'button:not(:disabled), input, select, textarea, a[href], [tabindex="0"]';
+    (
+      ref.current?.querySelector<HTMLElement>("input, textarea") ||
+      ref.current?.querySelector<HTMLElement>("button")
+    )?.focus();
+    function keydown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeRef.current();
+      }
+      if (e.key !== "Tab") return;
+      const elements = [
+        ...(ref.current?.querySelectorAll<HTMLElement>(selector) || []),
+      ].filter((el) => el.getClientRects().length);
+      if (!elements.length) {
+        e.preventDefault();
+        return;
+      }
+      if (e.shiftKey && document.activeElement === elements[0]) {
+        e.preventDefault();
+        elements[elements.length - 1]?.focus();
+      } else if (
+        !e.shiftKey &&
+        document.activeElement === elements[elements.length - 1]
+      ) {
+        e.preventDefault();
+        elements[0].focus();
+      }
+    }
+    document.addEventListener("keydown", keydown, true);
+    return () => {
+      document.removeEventListener("keydown", keydown, true);
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
   return (
-    <div className="msg-overlay" onClick={onClose}>
+    <div className="msg-overlay" onClick={dismiss}>
       <div
+        ref={ref}
         className={`msg-dialog msg-frost ${className}`}
         role="dialog"
         aria-modal="true"
@@ -141,7 +188,7 @@ function Dialog({
             <span className="msg-overline">MSGI ONE · MESSAGING</span>
             <h2>{title}</h2>
           </div>
-          <IconButton icon="close" label={`Close ${title}`} onClick={onClose} />
+          <IconButton icon="close" label={`Close ${title}`} onClick={dismiss} />
         </div>
         {children}
       </div>
@@ -167,55 +214,79 @@ function EmptyState({
   );
 }
 
+function resolvePartner(
+  item: InboxConversation,
+  myUserId?: string,
+): {
+  partner: ChatMemberProfile | null;
+  title: string;
+  subtitle: string;
+} {
+  const other =
+    item.members.find((m) => m.user_id !== myUserId) ?? item.members[0] ?? null;
+  if (item.conversation.conversation_type === "group") {
+    return {
+      partner: other,
+      title: item.conversation.title || "Group Conversation",
+      subtitle: `${item.members.length} members`,
+    };
+  }
+  return {
+    partner: other,
+    title: other?.full_name?.trim() || "MSGI Member",
+    subtitle: other?.headline?.trim() || "MSGI alumni",
+  };
+}
+
 export function MessagingInbox({
   openChat,
   renderHeader,
-  onUnreadChange,
+  onUnreadTotalChange,
 }: {
-  openChat: (
-    conversationId: string,
-    partner?: ChatMemberProfile | null,
-    title?: string | null,
-  ) => void;
+  openChat: (target: ActiveChatTarget) => void;
   renderHeader: (compose: () => void, search: () => void) => ReactNode;
-  onUnreadChange?: (count: number) => void;
+  onUnreadTotalChange?: (total: number) => void;
 }) {
   const { user } = useAuth();
-  const [conversations, setConversations] = useState<InboxConversation[]>([]);
-  const [directory, setDirectory] = useState<Profile[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState("Messages");
   const [query, setQuery] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [compose, setCompose] = useState(false);
   const [contactSearch, setContactSearch] = useState("");
-  const [startingId, setStartingId] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<InboxConversation[]>([]);
+  const [directory, setDirectory] = useState<DirectoryMember[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [startingUserId, setStartingUserId] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
 
   const loadInbox = useCallback(async () => {
     try {
-      const [inboxList, alumniList] = await Promise.all([
-        getInboxConversations(),
-        listAlumniDirectory(),
-      ]);
-      setConversations(inboxList);
-      setDirectory(alumniList.filter((p) => p.user_id !== user?.id));
+      const list = await getInboxConversations();
+      setConversations(list);
+      const unreadTotal = list.reduce((sum, item) => sum + item.unreadCount, 0);
+      onUnreadTotalChange?.(unreadTotal);
       setError(null);
-      const total = inboxList.reduce((sum, item) => sum + item.unreadCount, 0);
-      onUnreadChange?.(total);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Could not load conversations.",
+        err instanceof Error
+          ? err.message
+          : "Could not load conversations from Supabase.",
       );
     } finally {
       setLoading(false);
     }
-  }, [user?.id, onUnreadChange]);
+  }, [onUnreadTotalChange]);
 
   useEffect(() => {
+    setLoading(true);
     void loadInbox();
+    void listAlumniDirectory()
+      .then((rows) => setDirectory(rows))
+      .catch(() => {});
+
     const channel = supabase
-      .channel(`inbox-refresh:${user?.id ?? "anon"}`)
+      .channel("inbox-realtime-updates")
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "messages" },
@@ -228,226 +299,264 @@ export function MessagingInbox({
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [loadInbox, user?.id]);
+  }, [loadInbox]);
 
   const totalUnread = useMemo(
     () => conversations.reduce((sum, item) => sum + item.unreadCount, 0),
     [conversations],
   );
 
-  function partnerFor(item: InboxConversation): ChatMemberProfile | null {
-    return (
-      item.members.find((m) => m.user_id !== user?.id) ??
-      item.members[0] ??
-      null
-    );
-  }
+  const filteredConversations = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return conversations.filter((item) => {
+      const info = resolvePartner(item, user?.id);
+      const matchesText =
+        !q ||
+        `${info.title} ${info.subtitle} ${item.lastMessage?.message_text ?? ""}`
+          .toLowerCase()
+          .includes(q);
+      const matchesUnread = !unreadOnly || item.unreadCount > 0;
+      return matchesText && matchesUnread;
+    });
+  }, [conversations, query, unreadOnly, user?.id]);
 
-  async function startDirectChat(person: Profile) {
-    if (startingId) return;
-    setStartingId(person.user_id);
-    setError(null);
+  const otherAlumni = useMemo(
+    () => directory.filter((member) => member.user_id !== user?.id),
+    [directory, user?.id],
+  );
+
+  const handleStartDirectChat = async (member: DirectoryMember) => {
+    if (startingUserId) return;
+    setStartingUserId(member.user_id);
     try {
       const conversationId = await getOrCreateDirectConversation(
-        person.user_id,
+        member.user_id,
       );
       setCompose(false);
-      openChat(conversationId, {
-        user_id: person.user_id,
-        full_name: person.full_name,
-        avatar_url: person.avatar_url,
-        headline: person.headline,
-        is_verified: person.is_verified,
+      openChat({
+        conversationId,
+        partnerUserId: member.user_id,
+        partnerName: member.full_name,
+        partnerAvatar: member.avatar_url,
+        partnerHeadline: member.headline || member.company || "MSGI alumni",
       });
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not start conversation.",
       );
     } finally {
-      setStartingId(null);
+      setStartingUserId(null);
     }
-  }
-
-  const filteredConversations = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    return conversations.filter((item) => {
-      if (unreadOnly && item.unreadCount === 0) return false;
-      if (!term) return true;
-      const partner = partnerFor(item);
-      const label =
-        `${item.conversation.title ?? ""} ${partner?.full_name ?? ""} ${item.lastMessage?.message_text ?? ""}`.toLowerCase();
-      return label.includes(term);
-    });
-  }, [conversations, query, unreadOnly, user?.id]);
-
-  const filteredDirectory = useMemo(() => {
-    const term = contactSearch.trim().toLowerCase();
-    if (!term) return directory;
-    return directory.filter((p) =>
-      `${p.full_name} ${p.company ?? ""} ${p.city ?? ""}`
-        .toLowerCase()
-        .includes(term),
-    );
-  }, [directory, contactSearch]);
+  };
 
   return (
     <div className="screen msg-inbox">
       {renderHeader(
         () => setCompose(true),
         () => {
+          setTab("Messages");
           window.requestAnimationFrame(() => searchInput.current?.focus());
         },
       )}
       <div className="msg-inbox-content">
-        <label className="msg-search msg-frost">
-          <ChatIcon name="search" size={19} />
-          <input
-            ref={searchInput}
-            placeholder="Search conversations"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {query && (
+        <div className="msg-tabs" role="tablist" aria-label="Inbox sections">
+          {["Messages", "Directory"].map((label) => (
             <button
-              onClick={() => setQuery("")}
-              aria-label="Clear conversation search"
+              role="tab"
+              key={label}
+              aria-selected={tab === label}
+              className={tab === label ? "is-active" : ""}
+              onClick={() => setTab(label)}
             >
-              <ChatIcon name="close" size={16} />
+              {label}
+              {label === "Messages" && totalUnread > 0 && <b>{totalUnread}</b>}
             </button>
-          )}
-        </label>
-
-        {error && (
-          <p
-            className="msg-panel-note"
-            role="alert"
-            style={{ color: "#dc2626" }}
-          >
-            {error}
-          </p>
-        )}
-
-        {directory.length > 0 && (
-          <section
-            className="msg-active-panel msg-frost"
-            aria-label="Message alumni"
-          >
-            <div className="msg-section-label">
-              <span className="msg-overline">START A CHAT</span>
-              <button
-                type="button"
-                className="msg-text-button"
-                onClick={() => setCompose(true)}
-              >
-                New <ChatIcon name="plus" size={14} />
-              </button>
-            </div>
-            <div className="msg-active-list">
-              {directory.slice(0, 8).map((person) => (
-                <button
-                  key={person.user_id}
-                  disabled={startingId === person.user_id}
-                  onClick={() => void startDirectChat(person)}
-                >
-                  <MemberAvatar
-                    name={person.full_name}
-                    image={person.avatar_url}
-                  />
-                  <span>{person.full_name.split(" ")[0]}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-
-        <div className="msg-list-heading">
-          <h2>Conversations</h2>
-          <button
-            className={unreadOnly ? "is-active" : ""}
-            aria-pressed={unreadOnly}
-            onClick={() => setUnreadOnly(!unreadOnly)}
-          >
-            Unread{totalUnread > 0 && <span>{totalUnread}</span>}
-          </button>
+          ))}
         </div>
 
-        {loading ? (
-          <div
-            className="msg-loading"
-            role="status"
-            aria-label="Loading conversations"
-          >
-            <span />
-            <span />
-            <span />
+        {error && (
+          <div className="msg-recording-error" role="alert">
+            <span>{error}</span>
+            <button
+              aria-label="Retry loading inbox"
+              onClick={() => void loadInbox()}
+            >
+              <ChatIcon name="retry" size={15} />
+            </button>
           </div>
-        ) : (
-          <div className="msg-conversations">
-            {filteredConversations.map((item) => {
-              const partner = partnerFor(item);
-              const displayName =
-                item.conversation.conversation_type === "group"
-                  ? item.conversation.title || "Group chat"
-                  : partner?.full_name || "MSGI Member";
-              const last = item.lastMessage;
-              const prefix = last && last.sender_id === user?.id ? "You: " : "";
-              const preview = last
-                ? `${prefix}${last.message_text || "Attachment"}`
-                : "No messages yet. Say hello.";
+        )}
 
-              return (
+        {tab === "Messages" ? (
+          <>
+            <label className="msg-search msg-frost">
+              <ChatIcon name="search" size={19} />
+              <input
+                ref={searchInput}
+                placeholder="Search conversations"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {query && (
                 <button
-                  className={`msg-conversation msg-frost ${item.unreadCount > 0 ? "is-unread" : ""}`}
-                  key={item.conversation.id}
-                  onClick={() =>
-                    openChat(
-                      item.conversation.id,
-                      partner,
-                      item.conversation.title,
-                    )
-                  }
+                  onClick={() => setQuery("")}
+                  aria-label="Clear conversation search"
                 >
-                  <MemberAvatar
-                    name={displayName}
-                    image={partner?.avatar_url}
-                  />
-                  <span className="msg-conversation-copy">
-                    <span className="msg-conversation-top">
-                      <strong>{displayName}</strong>
-                      <time>
-                        {formatInboxTime(
-                          last?.created_at ?? item.conversation.updated_at,
-                        )}
-                      </time>
-                    </span>
-                    <span className="msg-contact-company">
-                      {partner?.headline || "MSGI Alumni"}
-                    </span>
-                    <span className="msg-conversation-preview">{preview}</span>
-                  </span>
-                  {item.unreadCount > 0 && (
-                    <b className="msg-unread-count">{item.unreadCount}</b>
-                  )}
+                  <ChatIcon name="close" size={16} />
                 </button>
-              );
-            })}
+              )}
+            </label>
+
+            {otherAlumni.length > 0 && (
+              <section
+                className="msg-active-panel msg-frost"
+                aria-label="Start a chat"
+              >
+                <div className="msg-section-label">
+                  <span className="msg-overline">ALUMNI IN YOUR NETWORK</span>
+                  <button
+                    type="button"
+                    className="msg-text-button"
+                    onClick={() => setCompose(true)}
+                  >
+                    New chat <ChatIcon name="plus" size={14} />
+                  </button>
+                </div>
+                <div className="msg-active-list">
+                  {otherAlumni.slice(0, 8).map((member) => (
+                    <button
+                      key={member.user_id}
+                      disabled={startingUserId === member.user_id}
+                      onClick={() => void handleStartDirectChat(member)}
+                    >
+                      <LiveAvatar
+                        name={member.full_name}
+                        image={member.avatar_url}
+                      />
+                      <span>{member.full_name.split(" ")[0]}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <div className="msg-list-heading">
+              <h2>Conversations</h2>
+              <button
+                className={unreadOnly ? "is-active" : ""}
+                aria-pressed={unreadOnly}
+                onClick={() => setUnreadOnly(!unreadOnly)}
+              >
+                Unread{totalUnread > 0 && <span>{totalUnread}</span>}
+              </button>
+            </div>
+
+            {loading ? (
+              <div
+                className="msg-loading"
+                aria-label="Loading conversations"
+                role="status"
+              >
+                <span />
+                <span />
+                <span />
+              </div>
+            ) : (
+              <div className="msg-conversations">
+                {filteredConversations.map((item) => {
+                  const info = resolvePartner(item, user?.id);
+                  const last = item.lastMessage;
+                  const preview = last?.message_text
+                    ? `${last.sender_id === user?.id ? "You: " : ""}${last.message_text}`
+                    : "No messages yet. Say hello.";
+                  const timeLabel = formatChatTime(
+                    last?.created_at ?? item.conversation.updated_at,
+                  );
+
+                  return (
+                    <button
+                      className={`msg-conversation msg-frost ${item.unreadCount > 0 ? "is-unread" : ""}`}
+                      key={item.conversation.id}
+                      onClick={() =>
+                        openChat({
+                          conversationId: item.conversation.id,
+                          partnerUserId: info.partner?.user_id ?? null,
+                          partnerName: info.title,
+                          partnerAvatar: info.partner?.avatar_url ?? null,
+                          partnerHeadline: info.subtitle,
+                        })
+                      }
+                    >
+                      <LiveAvatar
+                        name={info.title}
+                        image={info.partner?.avatar_url}
+                      />
+                      <span className="msg-conversation-copy">
+                        <span className="msg-conversation-top">
+                          <strong>{info.title}</strong>
+                          <time>{timeLabel}</time>
+                        </span>
+                        <span className="msg-contact-company">
+                          {info.subtitle}
+                        </span>
+                        <span className="msg-conversation-preview">
+                          {preview}
+                        </span>
+                      </span>
+                      {item.unreadCount > 0 && (
+                        <b className="msg-unread-count">{item.unreadCount}</b>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {!loading && !filteredConversations.length && (
+              <EmptyState
+                title={
+                  unreadOnly ? "You’re all caught up" : "No conversations yet"
+                }
+              >
+                {unreadOnly
+                  ? "There are no unread conversations."
+                  : "Tap an alumnus above or start a new conversation to chat in real time."}
+              </EmptyState>
+            )}
+
+            <p className="msg-session-note">
+              <ChatIcon name="shield" size={13} />
+              Live Supabase Realtime · End-to-end synced across devices
+            </p>
+          </>
+        ) : (
+          <div className="msg-recipient-list">
+            {otherAlumni.map((member) => (
+              <button
+                key={member.user_id}
+                disabled={startingUserId === member.user_id}
+                onClick={() => void handleStartDirectChat(member)}
+              >
+                <LiveAvatar
+                  name={member.full_name}
+                  image={member.avatar_url}
+                  small
+                />
+                <span>
+                  <strong>{member.full_name}</strong>
+                  <small>
+                    {member.company || member.city || "MSGI Network"}
+                  </small>
+                </span>
+                <ChatIcon name="forward" size={17} />
+              </button>
+            ))}
+            {!otherAlumni.length && (
+              <EmptyState title="No other members yet">
+                Alumni accounts will appear here as soon as they join.
+              </EmptyState>
+            )}
           </div>
         )}
-
-        {!loading && !filteredConversations.length && (
-          <EmptyState
-            title={unreadOnly ? "You’re all caught up" : "No conversations yet"}
-          >
-            {unreadOnly
-              ? "There are no unread conversations."
-              : "Tap New or pick an alumnus above to start a real-time chat."}
-          </EmptyState>
-        )}
-
-        <p className="msg-session-note">
-          <ChatIcon name="shield" size={13} />
-          Private network · Protected by Supabase Row-Level Security
-        </p>
       </div>
 
       {compose && (
@@ -456,35 +565,43 @@ export function MessagingInbox({
             <ChatIcon name="search" size={18} />
             <input
               autoFocus
-              placeholder="Search alumni by name, company, or city"
+              placeholder="Search alumni or company"
               value={contactSearch}
               onChange={(e) => setContactSearch(e.target.value)}
             />
           </label>
           <div className="msg-recipient-list">
-            {filteredDirectory.map((person) => (
-              <button
-                key={person.user_id}
-                disabled={startingId === person.user_id}
-                onClick={() => void startDirectChat(person)}
-              >
-                <MemberAvatar
-                  name={person.full_name}
-                  image={person.avatar_url}
-                  small
-                />
-                <span>
-                  <strong>{person.full_name}</strong>
-                  <small>
-                    {person.company || person.city || "MSGI Alumni"}
-                  </small>
-                </span>
-                <ChatIcon name="forward" size={17} />
-              </button>
-            ))}
-            {!filteredDirectory.length && (
-              <p className="msg-panel-note">No alumni match your search.</p>
-            )}
+            {otherAlumni
+              .filter((member) =>
+                `${member.full_name} ${member.company ?? ""} ${member.city ?? ""}`
+                  .toLowerCase()
+                  .includes(contactSearch.trim().toLowerCase()),
+              )
+              .map((member) => (
+                <button
+                  key={member.user_id}
+                  disabled={startingUserId === member.user_id}
+                  onClick={() => void handleStartDirectChat(member)}
+                >
+                  <LiveAvatar
+                    name={member.full_name}
+                    image={member.avatar_url}
+                    small
+                  />
+                  <span>
+                    <strong>{member.full_name}</strong>
+                    <small>
+                      {member.company || member.city || "MSGI alumni"}
+                    </small>
+                  </span>
+                  <ChatIcon name="forward" size={17} />
+                </button>
+              ))}
+            {!otherAlumni.some((member) =>
+              `${member.full_name} ${member.company ?? ""} ${member.city ?? ""}`
+                .toLowerCase()
+                .includes(contactSearch.trim().toLowerCase()),
+            ) && <p className="msg-panel-note">No alumni match your search.</p>}
           </div>
         </Dialog>
       )}
@@ -493,17 +610,13 @@ export function MessagingInbox({
 }
 
 export function ConversationScreen({
-  conversationId,
-  partner,
-  title,
+  chat,
   onBack,
   viewProfile,
 }: {
-  conversationId: string;
-  partner?: ChatMemberProfile | null;
-  title?: string | null;
+  chat: ActiveChatTarget;
   onBack: () => void;
-  viewProfile?: (userId: string) => void;
+  viewProfile: () => void;
 }) {
   const { user } = useAuth();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -512,66 +625,57 @@ export function ConversationScreen({
   const [draft, setDraft] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const [emojiOpen, setEmojiOpen] = useState(false);
   const [headerMenu, setHeaderMenu] = useState(false);
-  const [toast, setToast] = useState("");
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ChatMessage | null>(null);
+  const [toast, setToast] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
 
-  const displayName = title || partner?.full_name || "Conversation";
-
-  const markIncomingRead = useCallback(
-    async (list: ChatMessage[]) => {
-      if (!user) return;
-      const incomingIds = list
-        .filter((m) => m.sender_id !== user.id)
+  const loadMessages = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await getConversationMessages(chat.conversationId, 100);
+      setMessages(list);
+      const unreadIds = list
+        .filter((m) => m.sender_id !== user?.id)
         .map((m) => m.id);
-      if (incomingIds.length > 0) {
-        try {
-          await markMessagesAsRead(incomingIds);
-        } catch (err) {
-          console.error("Failed to mark messages read:", err);
-        }
+      if (unreadIds.length > 0) {
+        void markMessagesAsRead(unreadIds).catch(() => {});
       }
-    },
-    [user],
-  );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not load conversation messages.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [chat.conversationId, user?.id]);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    getConversationMessages(conversationId, 100)
-      .then((list) => {
-        if (!active) return;
-        setMessages(list);
-        void markIncomingRead(list);
-      })
-      .catch((err) => {
-        if (active)
-          setToast(
-            err instanceof Error ? err.message : "Failed to load messages.",
-          );
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    void loadMessages();
 
-    const unsubscribe = subscribeToConversation(conversationId, (incoming) => {
-      setMessages((prev) => {
-        if (prev.some((m) => m.id === incoming.id)) return prev;
-        return [...prev, incoming];
-      });
-      if (user && incoming.sender_id !== user.id) {
-        void markMessagesAsRead([incoming.id]);
-      }
-    });
+    const unsubscribe = subscribeToConversation(
+      chat.conversationId,
+      (incoming) => {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === incoming.id)) return prev;
+          return [...prev, incoming];
+        });
+        if (incoming.sender_id !== user?.id) {
+          void markMessagesAsRead([incoming.id]).catch(() => {});
+        }
+      },
+    );
 
     return () => {
-      active = false;
       unsubscribe();
     };
-  }, [conversationId, markIncomingRead, user]);
+  }, [chat.conversationId, loadMessages, user?.id]);
 
   useEffect(() => {
     if (!loading) {
@@ -584,69 +688,74 @@ export function ConversationScreen({
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(""), 3000);
+    const timer = setTimeout(() => setToast(""), 2800);
     return () => clearTimeout(timer);
   }, [toast]);
 
   const displayedMessages = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    if (!term) return messages;
+    const q = search.trim().toLowerCase();
+    if (!q) return messages;
     return messages.filter((m) =>
-      (m.message_text ?? "").toLowerCase().includes(term),
+      (m.message_text ?? "").toLowerCase().includes(q),
     );
   }, [messages, search]);
 
-  async function handleSend() {
-    const text = draft.trim();
-    if (!text || sending) return;
+  const handleSend = async () => {
+    const trimmed = draft.trim();
+    if (!trimmed || sending) return;
     setSending(true);
-    setDraft("");
-    if (composer.current) composer.current.style.height = "auto";
+    setError(null);
     try {
-      const created = await sendMessage(conversationId, text);
+      const saved = await sendMessage(chat.conversationId, trimmed);
       setMessages((prev) =>
-        prev.some((m) => m.id === created.id) ? prev : [...prev, created],
+        prev.some((m) => m.id === saved.id) ? prev : [...prev, saved],
       );
+      setDraft("");
+      if (composer.current) composer.current.style.height = "auto";
+      composer.current?.focus();
     } catch (err) {
-      setDraft(text);
-      setToast(
-        err instanceof Error ? err.message : "Message could not be sent.",
-      );
+      setError(err instanceof Error ? err.message : "Failed to send message.");
     } finally {
       setSending(false);
-      composer.current?.focus();
     }
-  }
+  };
 
-  async function handleDelete(msg: ChatMessage) {
+  const handleDelete = async (msg: ChatMessage) => {
     try {
       await deleteMessage(msg.id);
       setMessages((prev) => prev.filter((m) => m.id !== msg.id));
       setDeleteTarget(null);
       setToast("Message deleted");
     } catch (err) {
-      setToast(
+      setError(
         err instanceof Error ? err.message : "Could not delete message.",
       );
+      setDeleteTarget(null);
     }
-  }
+  };
 
-  async function handleCopy(text: string) {
+  const handleCopy = async (text: string) => {
     try {
-      await navigator.clipboard?.writeText(text);
+      await navigator.clipboard.writeText(text);
       setToast("Message copied");
     } catch {
       setToast("Clipboard unavailable");
     }
-  }
+  };
 
-  function insertEmoji(emoji: string) {
+  const addEmoji = (emoji: string) => {
     const start = composer.current?.selectionStart ?? draft.length;
     const end = composer.current?.selectionEnd ?? start;
     setDraft(draft.slice(0, start) + emoji + draft.slice(end));
     setEmojiOpen(false);
-    requestAnimationFrame(() => composer.current?.focus());
-  }
+    requestAnimationFrame(() => {
+      composer.current?.focus();
+      composer.current?.setSelectionRange(
+        start + emoji.length,
+        start + emoji.length,
+      );
+    });
+  };
 
   return (
     <div className="screen msg-chat">
@@ -654,13 +763,17 @@ export function ConversationScreen({
         <IconButton icon="back" label="Back to inbox" onClick={onBack} />
         <button
           className="msg-chat-contact"
-          onClick={() => partner && viewProfile?.(partner.user_id)}
-          aria-label={`View ${displayName}'s profile`}
+          onClick={viewProfile}
+          aria-label={`View ${chat.partnerName}'s profile`}
         >
-          <MemberAvatar name={displayName} image={partner?.avatar_url} small />
+          <LiveAvatar
+            name={chat.partnerName}
+            image={chat.partnerAvatar}
+            small
+          />
           <span>
-            <strong>{displayName}</strong>
-            <small>{partner?.headline || "MSGI One · Realtime"}</small>
+            <strong>{chat.partnerName}</strong>
+            <small>{chat.partnerHeadline || "MSGI Alumni"}</small>
           </span>
         </button>
         <div className="msg-call-actions">
@@ -691,18 +804,16 @@ export function ConversationScreen({
             role="menu"
             aria-label="Conversation options"
           >
-            {partner && viewProfile && (
-              <button
-                role="menuitem"
-                onClick={() => {
-                  setHeaderMenu(false);
-                  viewProfile(partner.user_id);
-                }}
-              >
-                <ChatIcon name="user" />
-                View profile
-              </button>
-            )}
+            <button
+              role="menuitem"
+              onClick={() => {
+                setHeaderMenu(false);
+                viewProfile();
+              }}
+            >
+              <ChatIcon name="user" />
+              View profile
+            </button>
             <button
               role="menuitem"
               onClick={() => {
@@ -712,6 +823,16 @@ export function ConversationScreen({
             >
               <ChatIcon name="search" />
               Search messages
+            </button>
+            <button
+              role="menuitem"
+              onClick={() => {
+                setHeaderMenu(false);
+                void loadMessages();
+              }}
+            >
+              <ChatIcon name="retry" />
+              Refresh chat
             </button>
           </div>
         </>
@@ -742,8 +863,20 @@ export function ConversationScreen({
       <div className="msg-chat-scroll" ref={scroller}>
         <p className="msg-prototype-note">
           <ChatIcon name="shield" size={12} />
-          Live Supabase Realtime chat
+          Connected to Supabase Realtime
         </p>
+
+        {error && (
+          <div className="msg-recording-error" role="alert">
+            <span>{error}</span>
+            <button
+              aria-label="Dismiss chat error"
+              onClick={() => setError(null)}
+            >
+              <ChatIcon name="close" size={15} />
+            </button>
+          </div>
+        )}
 
         {loading ? (
           <div
@@ -758,35 +891,34 @@ export function ConversationScreen({
         ) : (
           <>
             {!messages.length && (
-              <EmptyState title="Start the conversation">
-                Send your first message to {displayName.split(" ")[0]}.
+              <EmptyState title="Start a meaningful conversation">
+                Say hello to {chat.partnerName.split(" ")[0]}. Messages sync in
+                real time.
               </EmptyState>
             )}
             {messages.length > 0 && !displayedMessages.length && (
               <EmptyState title="No matching messages">
-                Try another keyword or close search.
+                Try a different search term.
               </EmptyState>
             )}
             {displayedMessages.map((msg) => {
-              const mine = msg.sender_id === user?.id;
+              const isMine = msg.sender_id === user?.id;
               return (
                 <div
                   key={msg.id}
-                  className={`msg-message-row ${mine ? "is-outgoing" : "is-incoming"}`}
+                  className={`msg-message-row ${isMine ? "is-outgoing" : "is-incoming"}`}
                 >
                   <div
                     className="msg-message-toolbar msg-frost"
                     role="toolbar"
-                    aria-label="Actions"
+                    aria-label="Message actions"
                   >
-                    {msg.message_text && (
-                      <IconButton
-                        icon="copy"
-                        label="Copy message"
-                        onClick={() => void handleCopy(msg.message_text ?? "")}
-                      />
-                    )}
-                    {mine && (
+                    <IconButton
+                      icon="copy"
+                      label="Copy message"
+                      onClick={() => void handleCopy(msg.message_text ?? "")}
+                    />
+                    {isMine && (
                       <IconButton
                         icon="trash"
                         label="Delete message"
@@ -795,12 +927,15 @@ export function ConversationScreen({
                     )}
                   </div>
                   <div className="msg-bubble">
-                    {msg.message_text && (
-                      <p className="msg-message-text">{msg.message_text}</p>
-                    )}
+                    <p
+                      className="msg-message-text"
+                      style={{ whiteSpace: "pre-wrap" }}
+                    >
+                      {msg.message_text}
+                    </p>
                     <span className="msg-receipt msg-receipt--sent">
-                      <time>{formatMessageTime(msg.created_at)}</time>
-                      {mine && <ChatIcon name="checks" size={13} />}
+                      <time>{formatChatTime(msg.created_at)}</time>
+                      {isMine && <ChatIcon name="checks" size={13} />}
                     </span>
                   </div>
                 </div>
@@ -829,8 +964,9 @@ export function ConversationScreen({
               ref={composer}
               rows={1}
               value={draft}
-              placeholder="Message"
+              placeholder="Write a message"
               aria-label="Message"
+              disabled={sending}
               onChange={(e) => {
                 setDraft(e.target.value);
                 e.currentTarget.style.height = "auto";
@@ -849,13 +985,12 @@ export function ConversationScreen({
             />
           </div>
           <button
-            type="button"
             className={`msg-icon-button msg-send ${draft.trim() ? "is-ready" : ""}`}
             aria-label="Send message"
             disabled={!draft.trim() || sending}
             onClick={() => void handleSend()}
           >
-            <ChatIcon name="send" />
+            <ChatIcon name={sending ? "clock" : "send"} />
           </button>
         </div>
       </div>
@@ -866,15 +1001,15 @@ export function ConversationScreen({
           onClose={() => setEmojiOpen(false)}
           className="msg-emoji-dialog"
         >
-          <EmojiPicker onSelect={insertEmoji} />
+          <EmojiPicker onSelect={addEmoji} />
         </Dialog>
       )}
 
       {deleteTarget && (
         <Dialog title="Delete message?" onClose={() => setDeleteTarget(null)}>
           <p className="msg-panel-note">
-            This permanently deletes the message for everyone in this
-            conversation.
+            This permanently deletes your message from the conversation in
+            Supabase.
           </p>
           <div className="msg-dialog-actions">
             <button
