@@ -63,44 +63,66 @@ async function reverseGeocodeFallback(
   }
 }
 
-export async function getDeviceCoordinates(): Promise<{
-  latitude: number;
-  longitude: number;
-}> {
-  if (Capacitor.isNativePlatform()) {
+export async function requestLocationPermissionOnly(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return true;
+  try {
     let perms = await Geolocation.checkPermissions();
     if (perms.location !== 'granted' && perms.coarseLocation !== 'granted') {
       perms = await Geolocation.requestPermissions();
     }
-    if (perms.location !== 'granted' && perms.coarseLocation !== 'granted') {
-      throw new Error(
-        'Location permission denied. Enable Location for MSGI One in Android Settings.',
-      );
-    }
+    return perms.location === 'granted' || perms.coarseLocation === 'granted';
+  } catch {
+    return false;
+  }
+}
 
-    try {
+export async function getDeviceCoordinates(): Promise<{
+  latitude: number;
+  longitude: number;
+}> {
+  try {
       const pos = await Geolocation.getCurrentPosition({
         enableHighAccuracy: true,
-        timeout: 12000,
+        timeout: 10000,
         maximumAge: 5000,
       });
       return {
         latitude: pos.coords.latitude,
         longitude: pos.coords.longitude,
       };
-    } catch {
-      // Indoor fallback using network/Wi-Fi location when GPS satellite lock times out
-      const pos = await Geolocation.getCurrentPosition({
-        enableHighAccuracy: false,
-        timeout: 12000,
-        maximumAge: 30000,
-      });
-      return {
-        latitude: pos.coords.latitude,
-        longitude: pos.coords.longitude,
-      };
+    } catch (firstErr) {
+      const firstMsg =
+        firstErr instanceof Error ? firstErr.message : String(firstErr ?? '');
+      if (/location services|disabled|not enabled|gps/i.test(firstMsg)) {
+        throw new Error(
+          'Your phone Location (GPS) is turned off. Swipe down from the top of your screen to turn on Location, then try again.',
+        );
+      }
+      try {
+        const pos = await Geolocation.getCurrentPosition({
+          enableHighAccuracy: false,
+          timeout: 10000,
+          maximumAge: 30000,
+        });
+        return {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+        };
+      } catch (secondErr) {
+        const secondMsg =
+          secondErr instanceof Error
+            ? secondErr.message
+            : String(secondErr ?? '');
+        if (/location services|disabled|not enabled|gps/i.test(secondMsg)) {
+          throw new Error(
+            'Your phone Location (GPS) is turned off. Swipe down from the top of your screen to turn on Location, then try again.',
+          );
+        }
+        throw new Error(
+          'Could not get your GPS position. Make sure Location is turned on in your phone quick settings.',
+        );
+      }
     }
-  }
 
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) {

@@ -24,6 +24,7 @@ import { parseResetLink, validateNotifications } from "./network/model";
 import type { AppServices, NotificationTarget } from "./network/services";
 import { useAnimatedDismiss } from "./ui/motion";
 import { LocationFilter } from "./directory/LocationFilter";
+import { AppRedirectGate } from "./ui/AppRedirectGate";
 import { matchesLocation, type LocationSelection } from "./directory/locations";
 import {
   Avatar,
@@ -95,6 +96,7 @@ import {
   type Profile,
 } from "./backend/profile";
 import {
+  requestLocationPermissionOnly,
   setLocationSharing,
   subscribeToLiveLocations,
   updateLiveLocationWithLabel,
@@ -1169,6 +1171,8 @@ function MapScreen({
   const googleMapRef = useRef<any>(null);
   const leafletMapRef = useRef<any>(null);
   const activeMarkersRef = useRef<any[]>([]);
+  const autoPromptedRef = useRef(false);
+  const pendingCenterRef = useRef<Coordinates | null>(null);
 
   const filteredMarkers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1319,16 +1323,49 @@ function MapScreen({
     }
   };
 
-  const panToCenter = (center: Coordinates) => {
-    if (engine === "google" && googleMapRef.current) {
-      googleMapRef.current.panTo(center);
-      googleMapRef.current.setZoom(14);
-    } else if (engine === "leaflet" && leafletMapRef.current) {
-      leafletMapRef.current.setView([center.lat, center.lng], 14, {
-        animate: true,
-      });
+  const panToCenter = useCallback(
+    (center: Coordinates) => {
+      if (engine === "google" && googleMapRef.current) {
+        googleMapRef.current.panTo(center);
+        googleMapRef.current.setZoom(14);
+        pendingCenterRef.current = null;
+      } else if (engine === "leaflet" && leafletMapRef.current) {
+        leafletMapRef.current.setView([center.lat, center.lng], 14, {
+          animate: true,
+        });
+        pendingCenterRef.current = null;
+      } else {
+        pendingCenterRef.current = center;
+      }
+    },
+    [engine],
+  );
+
+  useEffect(() => {
+    if (engine !== "loading" && pendingCenterRef.current) {
+      panToCenter(pendingCenterRef.current);
     }
-  };
+  }, [engine, panToCenter]);
+
+  useEffect(() => {
+    if (autoPromptedRef.current) return;
+    autoPromptedRef.current = true;
+    void (async () => {
+      const granted = await requestLocationPermissionOnly();
+      if (!granted) return;
+      try {
+        const saved = await updateLiveLocationWithLabel({ isSharing: true });
+        const center = { lat: saved.latitude, lng: saved.longitude };
+        await onEnableLocation(true, true);
+        await onRefreshMarkers(center);
+        panToCenter(center);
+      } catch (err) {
+        const msg = extractErrorMessage(err, "");
+        if (msg) setMapNote(msg);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleMapSearch = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -2783,6 +2820,15 @@ export default function App({
   const [directoryPeople, setDirectoryPeople] = useState<DirectoryPerson[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [directoryLoaded, setDirectoryLoaded] = useState(false);
+  const [incomingAlumniParam, setIncomingAlumniParam] = useState<string | null>(
+    () => {
+      if (typeof window === "undefined" || Capacitor.isNativePlatform()) {
+        return null;
+      }
+      return new URLSearchParams(window.location.search).get("alumni");
+    },
+  );
   const [directoryError, setDirectoryError] = useState<string | null>(null);
   const [mapMarkers, setMapMarkers] = useState<AlumniMapMarker[]>([]);
   const [events, setEvents] = useState<AlumniEvent[]>([]);
@@ -2884,6 +2930,7 @@ export default function App({
       );
     } finally {
       setDirectoryLoading(false);
+      setDirectoryLoaded(true);
     }
   }, []);
 
@@ -3083,7 +3130,21 @@ export default function App({
           return next;
         });
       } else {
-        await registerForEvent(eventId);
+        try {
+          await registerForEvent(eventId);
+        } catch (err) {
+          const code =
+            typeof err === "object" && err !== null && "code" in err
+              ? String((err as { code?: unknown }).code)
+              : "";
+          const msg = extractErrorMessage(err, "");
+          if (
+            code !== "23505" &&
+            !msg.toLowerCase().includes("duplicate key")
+          ) {
+            throw err;
+          }
+        }
         setRegisteredEventIds((prev) => new Set(prev).add(eventId));
       }
     },
@@ -3217,6 +3278,36 @@ export default function App({
     };
   }, []);
 
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    const handleIncomingUrl = (rawUrl?: string) => {
+      if (!rawUrl) return;
+      try {
+        const parsed = new URL(rawUrl);
+        const id = parseSharedProfileId(parsed.search);
+        if (id !== null) {
+          setPublicViewDismissed(false);
+          setPendingProfileId(id);
+        }
+      } catch {
+        // Ignore malformed deep links
+      }
+    };
+
+    void CapacitorApp.getLaunchUrl().then((launch) => {
+      handleIncomingUrl(launch?.url);
+    });
+
+    const listener = CapacitorApp.addListener("appUrlOpen", (event) => {
+      handleIncomingUrl(event.url);
+    });
+
+    return () => {
+      void listener.then((h) => h.remove());
+    };
+  }, []);
+
   const closePreview = () =>
     setOverlay(settingsStack.length ? "settings" : "none");
 
@@ -3335,15 +3426,34 @@ export default function App({
 
   useEffect(() => {
     if (!signedIn || pendingProfileId === null) return;
-    if (sharedTarget === "self") setOverlay("preview");
-    else if (sharedTarget === "person" && sharedPersonMatch) {
+    if (sharedTarget === "self") {
+      setOverlay("preview");
+    } else if (sharedTarget === "person" && sharedPersonMatch) {
       setSelectedPersonUserId(sharedPersonMatch.userId);
       setOverlay("person");
-    } else setOverlay("unavailable");
+    } else {
+      if (!directoryLoaded) return;
+      setOverlay("unavailable");
+    }
     setSettingsStack([]);
     setPendingProfileId(null);
     removeSharedProfileParam();
-  }, [signedIn, pendingProfileId, sharedTarget, sharedPersonMatch]);
+  }, [
+    signedIn,
+    pendingProfileId,
+    sharedTarget,
+    sharedPersonMatch,
+    directoryLoaded,
+  ]);
+
+  if (incomingAlumniParam && !Capacitor.isNativePlatform()) {
+    return (
+      <AppRedirectGate
+        alumniParam={incomingAlumniParam}
+        onContinueWeb={() => setIncomingAlumniParam(null)}
+      />
+    );
+  }
 
   if (!signedIn || resetLink.requested) {
     const showPublicProfile =

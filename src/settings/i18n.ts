@@ -531,7 +531,7 @@ const en = {
   "terms.description": "How MSGI One works and how your information is used.",
   "terms.updated": "Last updated {date}",
   "terms.prototype":
-    "These summaries are prototype placeholders. MSGI will publish the final policies.",
+    "Effective for all MSGI One alumni, students, and faculty members.",
   "terms.manageData": "Manage data & storage",
   "terms.reviewPrivacy": "Review privacy settings",
   "terms.deleteAccount": "Go to account deletion",

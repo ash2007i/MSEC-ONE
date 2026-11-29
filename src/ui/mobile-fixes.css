@@ -641,3 +641,45 @@ body,
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+/* Fix misfigured/shrunk "Go" button inside Map search bar */
+.map-screen .map-search.map-search-wrap {
+  padding: 6px 8px 6px 14px !important;
+  min-height: 48px !important;
+  height: auto !important;
+  border-radius: 999px !important;
+  overflow: visible !important;
+}
+
+.map-screen .map-search.map-search-wrap .map-search__clear {
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  flex: 0 0 auto !important;
+}
+
+.map-screen .map-search.map-search-wrap .map-search__go {
+  width: auto !important;
+  min-width: 48px !important;
+  height: 34px !important;
+  min-height: 34px !important;
+  padding: 0 14px !important;
+  margin: 0 !important;
+  border: 1px solid rgba(216, 188, 131, 0.45) !important;
+  border-radius: 999px !important;
+  background: rgba(216, 188, 131, 0.24) !important;
+  color: #ffffff !important;
+  font-size: 0.82rem !important;
+  font-weight: 700 !important;
+  line-height: 1 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+  box-sizing: border-box !important;
+}
