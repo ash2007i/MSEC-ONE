@@ -1,422 +1,132 @@
 /* BLUEPRINT-JS-START */
-// 🚀 Auto-generado para typescript: 11/29/2026, 8:23:41 PM
+// 🚀 Auto-generado para typescript: 11/29/2026, 9:56:34 PM
 
 'use strict';
 
-console.log('✅ 67 funciones y 1 clases detectadas');
+console.log('✅ 22 funciones y 0 clases detectadas');
 
 // Funciones interactivas
-function demo_extractErrorMessage() {
-    console.log('▶️ Ejecutando: extractErrorMessage()');
-    alert('Función extractErrorMessage() ejecutada');
+function demo_uuidToNumericId() {
+    console.log('▶️ Ejecutando: uuidToNumericId()');
+    alert('Función uuidToNumericId() ejecutada');
 }
 
-function demo_getPublicShareBaseUrl() {
-    console.log('▶️ Ejecutando: getPublicShareBaseUrl()');
-    alert('Función getPublicShareBaseUrl() ejecutada');
+function demo_num() {
+    console.log('▶️ Ejecutando: num()');
+    alert('Función num() ejecutada');
 }
 
-function demo_configured() {
-    console.log('▶️ Ejecutando: configured()');
-    alert('Función configured() ejecutada');
+function demo_numericIdToUuid() {
+    console.log('▶️ Ejecutando: numericIdToUuid()');
+    alert('Función numericIdToUuid() ejecutada');
 }
 
-function demo_withCurrentSession() {
-    console.log('▶️ Ejecutando: withCurrentSession()');
-    alert('Función withCurrentSession() ejecutada');
+function demo_toInstitutionCode() {
+    console.log('▶️ Ejecutando: toInstitutionCode()');
+    alert('Función toInstitutionCode() ejecutada');
 }
 
-function demo_removeSharedProfileParam() {
-    console.log('▶️ Ejecutando: removeSharedProfileParam()');
-    alert('Función removeSharedProfileParam() ejecutada');
+function demo_toInstitutionName() {
+    console.log('▶️ Ejecutando: toInstitutionName()');
+    alert('Función toInstitutionName() ejecutada');
 }
 
-function demo_prefersDark() {
-    console.log('▶️ Ejecutando: prefersDark()');
-    alert('Función prefersDark() ejecutada');
+function demo_readPendingReg() {
+    console.log('▶️ Ejecutando: readPendingReg()');
+    alert('Función readPendingReg() ejecutada');
 }
 
-function demo_mapProfileToDirectoryPerson() {
-    console.log('▶️ Ejecutando: mapProfileToDirectoryPerson()');
-    alert('Función mapProfileToDirectoryPerson() ejecutada');
+function demo_writePendingReg() {
+    console.log('▶️ Ejecutando: writePendingReg()');
+    alert('Función writePendingReg() ejecutada');
 }
 
-function demo_formatEventDateParts() {
-    console.log('▶️ Ejecutando: formatEventDateParts()');
-    alert('Función formatEventDateParts() ejecutada');
+function demo_assertNotAborted() {
+    console.log('▶️ Ejecutando: assertNotAborted()');
+    alert('Función assertNotAborted() ejecutada');
 }
 
-function demo_getTimeGreeting() {
-    console.log('▶️ Ejecutando: getTimeGreeting()');
-    alert('Función getTimeGreeting() ejecutada');
+function demo_formatRoleLabel() {
+    console.log('▶️ Ejecutando: formatRoleLabel()');
+    alert('Función formatRoleLabel() ejecutada');
 }
 
-function demo_loadGoogleMapsApi() {
-    console.log('▶️ Ejecutando: loadGoogleMapsApi()');
-    alert('Función loadGoogleMapsApi() ejecutada');
+function demo_buildAccountInfo() {
+    console.log('▶️ Ejecutando: buildAccountInfo()');
+    alert('Función buildAccountInfo() ejecutada');
 }
 
-function demo_loaded() {
-    console.log('▶️ Ejecutando: loaded()');
-    alert('Función loaded() ejecutada');
+function demo_extractPendingDetails() {
+    console.log('▶️ Ejecutando: extractPendingDetails()');
+    alert('Función extractPendingDetails() ejecutada');
 }
 
-function demo_loadLeafletApi() {
-    console.log('▶️ Ejecutando: loadLeafletApi()');
-    alert('Función loadLeafletApi() ejecutada');
+function demo_meta() {
+    console.log('▶️ Ejecutando: meta()');
+    alert('Función meta() ejecutada');
 }
 
-function demo_BottomNav() {
-    console.log('▶️ Ejecutando: BottomNav()');
-    alert('Función BottomNav() ejecutada');
+function demo_isMemberVerified() {
+    console.log('▶️ Ejecutando: isMemberVerified()');
+    alert('Función isMemberVerified() ejecutada');
 }
 
-function demo_SectionHead() {
-    console.log('▶️ Ejecutando: SectionHead()');
-    alert('Función SectionHead() ejecutada');
+function demo_mapAuthErrorToFlowError() {
+    console.log('▶️ Ejecutando: mapAuthErrorToFlowError()');
+    alert('Función mapAuthErrorToFlowError() ejecutada');
 }
 
-function demo_MainSectionHeader() {
-    console.log('▶️ Ejecutando: MainSectionHeader()');
-    alert('Función MainSectionHeader() ejecutada');
+function demo_msg() {
+    console.log('▶️ Ejecutando: msg()');
+    alert('Función msg() ejecutada');
 }
 
-function demo_HomeScreen() {
-    console.log('▶️ Ejecutando: HomeScreen()');
-    alert('Función HomeScreen() ejecutada');
+function demo_requestRegistryAccessCode() {
+    console.log('▶️ Ejecutando: requestRegistryAccessCode()');
+    alert('Función requestRegistryAccessCode() ejecutada');
 }
 
-function demo_firstName() {
-    console.log('▶️ Ejecutando: firstName()');
-    alert('Función firstName() ejecutada');
+function demo_msg() {
+    console.log('▶️ Ejecutando: msg()');
+    alert('Función msg() ejecutada');
 }
 
-function demo_handleRsvp() {
-    console.log('▶️ Ejecutando: handleRsvp()');
-    alert('Función handleRsvp() ejecutada');
+function demo_SUPABASE_RECOVERY_SESSION_TOKEN() {
+    console.log('▶️ Ejecutando: SUPABASE_RECOVERY_SESSION_TOKEN()');
+    alert('Función SUPABASE_RECOVERY_SESSION_TOKEN() ejecutada');
 }
 
-function demo_DirectoryScreen() {
-    console.log('▶️ Ejecutando: DirectoryScreen()');
-    alert('Función DirectoryScreen() ejecutada');
+function demo_mapNotificationKind() {
+    console.log('▶️ Ejecutando: mapNotificationKind()');
+    alert('Función mapNotificationKind() ejecutada');
 }
 
-function demo_escapePinHtml() {
-    console.log('▶️ Ejecutando: escapePinHtml()');
-    alert('Función escapePinHtml() ejecutada');
+function demo_mapNotificationTarget() {
+    console.log('▶️ Ejecutando: mapNotificationTarget()');
+    alert('Función mapNotificationTarget() ejecutada');
 }
 
-function demo_getPinInitials() {
-    console.log('▶️ Ejecutando: getPinInitials()');
-    alert('Función getPinInitials() ejecutada');
+function demo_toNetworkNotification() {
+    console.log('▶️ Ejecutando: toNetworkNotification()');
+    alert('Función toNetworkNotification() ejecutada');
 }
 
-function demo_formatPinDistance() {
-    console.log('▶️ Ejecutando: formatPinDistance()');
-    alert('Función formatPinDistance() ejecutada');
+function demo_supabaseAppServices() {
+    console.log('▶️ Ejecutando: supabaseAppServices()');
+    alert('Función supabaseAppServices() ejecutada');
 }
 
-function demo_buildAvatarPinHtml() {
-    console.log('▶️ Ejecutando: buildAvatarPinHtml()');
-    alert('Función buildAvatarPinHtml() ejecutada');
-}
-
-function demo_createGoogleAvatarPin() {
-    console.log('▶️ Ejecutando: createGoogleAvatarPin()');
-    alert('Función createGoogleAvatarPin() ejecutada');
-}
-
-function demo_MapScreen() {
-    console.log('▶️ Ejecutando: MapScreen()');
-    alert('Función MapScreen() ejecutada');
-}
-
-function demo_bootMap() {
-    console.log('▶️ Ejecutando: bootMap()');
-    alert('Función bootMap() ejecutada');
-}
-
-function demo_gmaps() {
-    console.log('▶️ Ejecutando: gmaps()');
-    alert('Función gmaps() ejecutada');
-}
-
-function demo_handleZoom() {
-    console.log('▶️ Ejecutando: handleZoom()');
-    alert('Función handleZoom() ejecutada');
-}
-
-function demo_handleMapSearch() {
-    console.log('▶️ Ejecutando: handleMapSearch()');
-    alert('Función handleMapSearch() ejecutada');
-}
-
-function demo_rows() {
-    console.log('▶️ Ejecutando: rows()');
-    alert('Función rows() ejecutada');
-}
-
-function demo_handleLocateMe() {
-    console.log('▶️ Ejecutando: handleLocateMe()');
-    alert('Función handleLocateMe() ejecutada');
-}
-
-function demo_InboxScreen() {
-    console.log('▶️ Ejecutando: InboxScreen()');
-    alert('Función InboxScreen() ejecutada');
-}
-
-function demo_ChatScreen() {
-    console.log('▶️ Ejecutando: ChatScreen()');
-    alert('Función ChatScreen() ejecutada');
-}
-
-function demo_ProfileScreen() {
-    console.log('▶️ Ejecutando: ProfileScreen()');
-    alert('Función ProfileScreen() ejecutada');
-}
-
-function demo_PersonProfile() {
-    console.log('▶️ Ejecutando: PersonProfile()');
-    alert('Función PersonProfile() ejecutada');
-}
-
-function demo_handleConnect() {
-    console.log('▶️ Ejecutando: handleConnect()');
-    alert('Función handleConnect() ejecutada');
-}
-
-function demo_handleMessage() {
-    console.log('▶️ Ejecutando: handleMessage()');
-    alert('Función handleMessage() ejecutada');
-}
-
-function demo_EventsScreen() {
-    console.log('▶️ Ejecutando: EventsScreen()');
-    alert('Función EventsScreen() ejecutada');
-}
-
-function demo_handleRsvp() {
-    console.log('▶️ Ejecutando: handleRsvp()');
-    alert('Función handleRsvp() ejecutada');
-}
-
-function demo_handleApply() {
-    console.log('▶️ Ejecutando: handleApply()');
-    alert('Función handleApply() ejecutada');
-}
-
-function demo_tileChar() {
-    console.log('▶️ Ejecutando: tileChar()');
-    alert('Función tileChar() ejecutada');
-}
-
-function demo_EditProfile() {
-    console.log('▶️ Ejecutando: EditProfile()');
-    alert('Función EditProfile() ejecutada');
-}
-
-function demo_handleConfirmCroppedAvatar() {
-    console.log('▶️ Ejecutando: handleConfirmCroppedAvatar()');
-    alert('Función handleConfirmCroppedAvatar() ejecutada');
-}
-
-function demo_updateSocialLink() {
-    console.log('▶️ Ejecutando: updateSocialLink()');
-    alert('Función updateSocialLink() ejecutada');
-}
-
-function demo_save() {
-    console.log('▶️ Ejecutando: save()');
-    alert('Función save() ejecutada');
-}
-
-function demo_useKeyboardOpen() {
-    console.log('▶️ Ejecutando: useKeyboardOpen()');
-    alert('Función useKeyboardOpen() ejecutada');
-}
 
-function demo_check() {
-    console.log('▶️ Ejecutando: check()');
-    alert('Función check() ejecutada');
+// 📊 Lógica de Dashboard Automática
+function simulateData() {
+    console.log('📈 Actualizando métricas en tiempo real...');
+    document.querySelectorAll('.stat-value').forEach(el => {
+        el.innerText = Math.floor(Math.random() * 1000);
+    });
 }
-
-function demo_onFocusOut() {
-    console.log('▶️ Ejecutando: onFocusOut()');
-    alert('Función onFocusOut() ejecutada');
-}
-
-function demo_App() {
-    console.log('▶️ Ejecutando: App()');
-    alert('Función App() ejecutada');
-}
-
-function demo_onHashChange() {
-    console.log('▶️ Ejecutando: onHashChange()');
-    alert('Función onHashChange() ejecutada');
-}
-
-function demo_refreshUnread() {
-    console.log('▶️ Ejecutando: refreshUnread()');
-    alert('Función refreshUnread() ejecutada');
-}
-
-function demo_returnToLogin() {
-    console.log('▶️ Ejecutando: returnToLogin()');
-    alert('Función returnToLogin() ejecutada');
-}
-
-function demo_onChange() {
-    console.log('▶️ Ejecutando: onChange()');
-    alert('Función onChange() ejecutada');
-}
-
-function demo_saveSocialLinks() {
-    console.log('▶️ Ejecutando: saveSocialLinks()');
-    alert('Función saveSocialLinks() ejecutada');
-}
-
-function demo_openPerson() {
-    console.log('▶️ Ejecutando: openPerson()');
-    alert('Función openPerson() ejecutada');
-}
-
-function demo_openChat() {
-    console.log('▶️ Ejecutando: openChat()');
-    alert('Función openChat() ejecutada');
-}
-
-function demo_handleMessageUser() {
-    console.log('▶️ Ejecutando: handleMessageUser()');
-    alert('Función handleMessageUser() ejecutada');
-}
-
-function demo_openSettings() {
-    console.log('▶️ Ejecutando: openSettings()');
-    alert('Función openSettings() ejecutada');
-}
-
-function demo_openNotificationTarget() {
-    console.log('▶️ Ejecutando: openNotificationTarget()');
-    alert('Función openNotificationTarget() ejecutada');
-}
-
-function demo_settingsBack() {
-    console.log('▶️ Ejecutando: settingsBack()');
-    alert('Función settingsBack() ejecutada');
-}
-
-function demo_handleIncomingUrl() {
-    console.log('▶️ Ejecutando: handleIncomingUrl()');
-    alert('Función handleIncomingUrl() ejecutada');
-}
-
-function demo_closePreview() {
-    console.log('▶️ Ejecutando: closePreview()');
-    alert('Función closePreview() ejecutada');
-}
-
-function demo_editPrivacyFromPreview() {
-    console.log('▶️ Ejecutando: editPrivacyFromPreview()');
-    alert('Función editPrivacyFromPreview() ejecutada');
-}
-
-function demo_openWebsitePreview() {
-    console.log('▶️ Ejecutando: openWebsitePreview()');
-    alert('Función openWebsitePreview() ejecutada');
-}
-
-function demo_signIn() {
-    console.log('▶️ Ejecutando: signIn()');
-    alert('Función signIn() ejecutada');
-}
-
-function demo_logout() {
-    console.log('▶️ Ejecutando: logout()');
-    alert('Función logout() ejecutada');
-}
-
-function demo_deleteAccount() {
-    console.log('▶️ Ejecutando: deleteAccount()');
-    alert('Función deleteAccount() ejecutada');
-}
-
-// Clases detectadas
-console.log('📦 Clase: AvatarPinOverlay');
-
-// 🛒 Lógica de Tienda Automática con MockServer
-function addToCart(product, price) {
-    const item = { 
-        product, 
-        price, 
-        date: new Date().toLocaleString() 
-    };
-    
-    if (window.MockServer) {
-        MockServer.save('orders', item);
-        console.log('📦 Pedido guardado:', item);
-        
-        // Disparar evento para actualizar historial
-        window.dispatchEvent(new CustomEvent('orderUpdated'));
-    } else {
-        alert('¡' + product + ' añadido al carrito!');
-    }
-    updateCartUI();
-}
-
-function updateCartUI() {
-    const badge = document.getElementById('cart-badge');
-    if (badge && window.MockServer) {
-        badge.innerText = MockServer.get('orders').length;
-    }
-}
-
-console.log('🛍️ Sistema de Tienda Pro con Persistencia listo.');
-
-// 📜 Sistema de Historial de Pedidos Automático
-window.StoreHistory = {
-    init() {
-        console.log('📜 Historial de Tienda Activado');
-        this.render();
-        
-        // Escuchar actualizaciones de pedidos
-        window.addEventListener('orderUpdated', () => this.render());
-        
-        // También refrescar periódicamente o si cambia localStorage
-        window.addEventListener('storage', () => this.render());
-    },
-    
-    render() {
-        const historyList = document.getElementById('order-history-list');
-        if (!historyList || !window.MockServer) return;
-        
-        const orders = MockServer.get('orders').reverse(); // Ver los más nuevos primero
-        
-        if (orders.length === 0) {
-            historyList.innerHTML = '<p style="color: #666; font-style: italic;">No hay pedidos registrados aún.</p>';
-            return;
-        }
-        
-        let html = '<table class="history-table">';
-        html += '<thead><tr><th>Fecha</th><th>Producto</th><th>Precio</th><th>Acción</th></tr></thead>';
-        html += '<tbody>';
-        
-        orders.forEach(order => {
-            html += '<tr>';
-            html += '<td>' + order.date + '</td>';
-            html += '<td style="font-weight: bold;">' + order.product + '</td>';
-            html += '<td style="color: #10b981; font-weight: bold;">' + order.price + '</td>';
-            html += '<td><button class="btn-delete-sm" onclick="MockServer.delete(\'orders\', \'' + order.id_uuid + '\'); window.dispatchEvent(new CustomEvent(\'orderUpdated\'));">🗑️</button></td>';
-            html += '</tr>';
-        });
-        
-        html += '</tbody></table>';
-        historyList.innerHTML = html;
-        console.log('✅ Historial renderizado:', orders.length, 'pedidos');
-    }
-};
 
-document.addEventListener('DOMContentLoaded', () => StoreHistory.init());
+setInterval(simulateData, 3000);
+console.log('📈 Dashboard Analítico cargado.');
 
 // 🧬 Servidor Universal de Datos (Multi-Use)
 window.MockServer = {

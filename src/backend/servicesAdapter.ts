@@ -14,7 +14,6 @@ import {
   type AppNotification,
 } from './notifications';
 import { createSupportTicket, type TicketCategory } from './support';
-import { redeemAlumniAccessCode } from './accessCodes';
 import {
   AuthFlowError,
   institutions,
@@ -216,6 +215,32 @@ function mapAuthErrorToFlowError(err: unknown): AuthFlowError {
 // 1. MembershipAuthService (One-Time Alumni Access Code Gate)
 // ============================================================================
 
+async function requestRegistryAccessCode(details: {
+  fullName: string;
+  birthYear: string;
+  graduationYear: string;
+  institution: string;
+}): Promise<void> {
+  const { data, error } = await supabase.rpc('request_alumni_access_code', {
+    p_full_name: details.fullName.trim(),
+    p_birth_year: Number(details.birthYear),
+    p_graduation_year: Number(details.graduationYear),
+    p_institution: details.institution.trim(),
+  });
+
+  if (error) {
+    throw new ServiceUnavailableError(error.message);
+  }
+
+  const result = data as { matched?: boolean; message?: string } | null;
+  if (!result?.matched) {
+    throw new ServiceUnavailableError(
+      result?.message ||
+        'No matching MSGI alumni record found. Check your name, birth year, batch, and institution.',
+    );
+  }
+}
+
 const membershipAuthService: MembershipAuthService = {
   async getSession(signal) {
     assertNotAborted(signal);
@@ -282,7 +307,6 @@ const membershipAuthService: MembershipAuthService = {
       assertNotAborted(signal);
       if (error) throw error;
 
-      // Keep profile unverified until the one-time alumni code is redeemed
       if (data.session?.user) {
         await supabase
           .from('profiles')
@@ -293,6 +317,15 @@ const membershipAuthService: MembershipAuthService = {
             updated_at: new Date().toISOString(),
           })
           .eq('user_id', data.session.user.id);
+
+        // Match against alumni_registry and trigger Brevo email with secret code
+        await requestRegistryAccessCode({
+          fullName: cleanName,
+          birthYear: input.birthYear,
+          graduationYear: input.graduationYear,
+          institution: input.institution,
+        });
+        assertNotAborted(signal);
       }
 
       const pending: PendingRegState = {
@@ -312,6 +345,9 @@ const membershipAuthService: MembershipAuthService = {
         details: pending.details,
       };
     } catch (err) {
+      if (err instanceof ServiceUnavailableError || err instanceof AuthFlowError) {
+        throw err;
+      }
       throw mapAuthErrorToFlowError(err);
     }
   },
@@ -379,6 +415,16 @@ const membershipAuthService: MembershipAuthService = {
     const graduationYear = Number(details.graduationYear) || null;
     const cleanName = details.fullName.trim();
 
+    // 1. Match identity against alumni_registry & queue secret code email to their Google/Auth email
+    await requestRegistryAccessCode({
+      fullName: cleanName,
+      birthYear: details.birthYear,
+      graduationYear: details.graduationYear,
+      institution: details.institution,
+    });
+    assertNotAborted(signal);
+
+    // 2. Save matched details to user metadata & profile
     await supabase.auth.updateUser({
       data: {
         full_name: cleanName,
@@ -419,34 +465,31 @@ const membershipAuthService: MembershipAuthService = {
     const activeUser = sessionData.session?.user ?? null;
     if (!activeUser) {
       throw new ServiceUnavailableError(
-        'No active sign-up session found. In Supabase Dashboard → Authentication → Providers → Email, turn OFF "Confirm email" for one-time code registration, or confirm your email link and log in again.',
+        'No active sign-up session found. Please sign in again to verify your access code.',
       );
     }
 
-    const fullBefore = await getMyFullProfile().catch(() => null);
+    const { data: rpcData, error: rpcError } = await supabase.rpc(
+      'verify_alumni_access_code',
+      { p_access_code: code.trim() },
+    );
     assertNotAborted(signal);
-    const details = extractPendingDetails(activeUser, fullBefore, readPendingReg());
-    const institutionCode = toInstitutionCode(details.institution);
-    const graduationYear = Number(details.graduationYear);
 
-    if (!details.fullName || !institutionCode || !Number.isInteger(graduationYear)) {
-      throw new AuthFlowError('membership-mismatch');
+    if (rpcError) {
+      throw new ServiceUnavailableError(rpcError.message);
     }
 
-    const redemption = await redeemAlumniAccessCode({
-      code,
-      fullName: details.fullName,
-      institutionCode,
-      graduationYear,
-    });
-    assertNotAborted(signal);
-
-    if (!redemption.ok) {
-      throw new AuthFlowError(redemption.errorCode ?? 'verification-failed');
+    const result = rpcData as { verified?: boolean; message?: string } | null;
+    if (!result?.verified) {
+      throw new ServiceUnavailableError(
+        result?.message ||
+          'Invalid access code. You cannot complete registration without the code sent to your email.',
+      );
     }
 
     const fullAfter = await getMyFullProfile().catch(() => null);
     assertNotAborted(signal);
+    const details = extractPendingDetails(activeUser, fullAfter, readPendingReg());
     writePendingReg(null);
 
     return {
