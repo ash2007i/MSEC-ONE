@@ -15,7 +15,12 @@ import {
 } from "react";
 import { FrostedIcon, Icon, TopBar, type IconName } from "../ui/chrome";
 import type { Translator } from "./i18n";
-import { NetworkError, type ResolvedTheme, type SettingsSection, type UserSettings } from "./model";
+import {
+  NetworkError,
+  type ResolvedTheme,
+  type SettingsSection,
+  type UserSettings,
+} from "./model";
 import type { SupportService } from "../network/services";
 import { useAnimatedDismiss } from "../ui/motion";
 
@@ -40,7 +45,12 @@ export type SettingsRoute =
   | "about";
 
 export type ToastTone = "success" | "error" | "info";
-export type ReportablePerson = { id: number; name: string; dept: string; year: string };
+export type ReportablePerson = {
+  id: number;
+  name: string;
+  dept: string;
+  year: string;
+};
 
 export type SettingsContextValue = {
   supportService?: SupportService;
@@ -69,12 +79,19 @@ export const SettingsContext = createContext<SettingsContextValue | null>(null);
 
 export function useSettings() {
   const value = useContext(SettingsContext);
-  if (!value) throw new Error("useSettings must be used inside SettingsContext");
+  if (!value)
+    throw new Error("useSettings must be used inside SettingsContext");
   return value;
 }
 
 export function errorMessage(error: unknown, t: Translator) {
-  return error instanceof NetworkError ? t("error.network") : t("error.saveFailed");
+  if (error instanceof NetworkError) return t("error.network");
+  if (error instanceof Error && error.message.trim()) return error.message;
+  if (typeof error === "object" && error !== null && "message" in error) {
+    const msg = String((error as { message?: unknown }).message ?? "").trim();
+    if (msg) return msg;
+  }
+  return t("error.saveFailed");
 }
 
 /** Re-renders periodically so time-based states (quiet hours, "active now") stay current. */
@@ -103,7 +120,11 @@ export function SettingsPage({
   const { t, back } = useSettings();
   return (
     <div className={`screen set-screen ${footer ? "set-screen--footer" : ""}`}>
-      <TopBar title={title} onBack={onBack ?? back} backLabel={t("common.back")} />
+      <TopBar
+        title={title}
+        onBack={onBack ?? back}
+        backLabel={t("common.back")}
+      />
       <div className="content set-content">
         {description && <p className="set-intro">{description}</p>}
         {children}
@@ -146,7 +167,13 @@ export function Section({
   );
 }
 
-function RowText({ title, description }: { title: ReactNode; description?: ReactNode }) {
+function RowText({
+  title,
+  description,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+}) {
   return (
     <span className="set-row__text">
       <b>{title}</b>
@@ -180,7 +207,9 @@ export function NavRow({
       <span className="set-row__main">
         <RowText title={title} description={description} />
         <span className="set-row__trail">
-          {value !== undefined && <span className="set-row__value">{value}</span>}
+          {value !== undefined && (
+            <span className="set-row__value">{value}</span>
+          )}
           <Icon name="chevron" size={16} className="set-row__chevron" />
         </span>
       </span>
@@ -256,7 +285,10 @@ export function RadioRow({
           {extra}
         </span>
         <span className="set-row__trail">
-          <span className={`set-radio ${selected ? "is-on" : ""}`} aria-hidden />
+          <span
+            className={`set-radio ${selected ? "is-on" : ""}`}
+            aria-hidden
+          />
         </span>
       </span>
     </button>
@@ -286,7 +318,9 @@ export function DetailRow({
         </span>
         <span className="set-row__trail">
           {trailing}
-          {onClick && <Icon name="chevron" size={16} className="set-row__chevron" />}
+          {onClick && (
+            <Icon name="chevron" size={16} className="set-row__chevron" />
+          )}
         </span>
       </span>
     </>
@@ -311,9 +345,18 @@ export function InlineMessage({
   action?: ReactNode;
 }) {
   const icon: IconName =
-    tone === "success" ? "check" : tone === "error" ? "alert" : tone === "warning" ? "alert" : "info";
+    tone === "success"
+      ? "check"
+      : tone === "error"
+        ? "alert"
+        : tone === "warning"
+          ? "alert"
+          : "info";
   return (
-    <div className={`set-message set-message--${tone}`} role={tone === "error" ? "alert" : undefined}>
+    <div
+      className={`set-message set-message--${tone}`}
+      role={tone === "error" ? "alert" : undefined}
+    >
       <Icon name={icon} size={17} />
       <div>
         {children}
@@ -367,10 +410,11 @@ export function Sheet({
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const selector =
-      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]';
+      "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]";
     (
-      ref.current?.querySelector<HTMLElement>("input:not([readonly]), textarea, select") ||
-      ref.current?.querySelector<HTMLElement>(".set-sheet__body, button")
+      ref.current?.querySelector<HTMLElement>(
+        "input:not([readonly]), textarea, select",
+      ) || ref.current?.querySelector<HTMLElement>(".set-sheet__body, button")
     )?.focus({ preventScroll: true });
     function keydown(event: KeyboardEvent) {
       if (event.key === "Escape") {
@@ -379,7 +423,9 @@ export function Sheet({
         return;
       }
       if (event.key !== "Tab") return;
-      const elements = [...(ref.current?.querySelectorAll<HTMLElement>(selector) || [])];
+      const elements = [
+        ...(ref.current?.querySelectorAll<HTMLElement>(selector) || []),
+      ];
       if (!elements.length) return;
       const first = elements[0];
       const last = elements[elements.length - 1];
@@ -398,7 +444,10 @@ export function Sheet({
     };
   }, []);
   const markup = (
-    <div className="sheet-backdrop set-sheet-backdrop" onClick={() => closeRef.current()}>
+    <div
+      className="sheet-backdrop set-sheet-backdrop"
+      onClick={() => closeRef.current()}
+    >
       <section
         ref={ref}
         className="bottom-sheet set-sheet"
@@ -413,7 +462,11 @@ export function Sheet({
             {eyebrow && <p className="eyebrow">{eyebrow}</p>}
             <h2 id={titleId}>{title}</h2>
           </div>
-          <button type="button" onClick={() => closeRef.current()} aria-label={t("common.close")}>
+          <button
+            type="button"
+            onClick={() => closeRef.current()}
+            aria-label={t("common.close")}
+          >
             <Icon name="close" />
           </button>
         </div>
@@ -467,28 +520,30 @@ export function ConfirmSheet({
   }
   return (
     <Sheet title={title} onClose={() => !busy && onClose()}>
-      {(dismiss) => <>
-      {body && (
-        <div className="set-sheet__body" tabIndex={-1}>
-          {body}
-        </div>
+      {(dismiss) => (
+        <>
+          {body && (
+            <div className="set-sheet__body" tabIndex={-1}>
+              {body}
+            </div>
+          )}
+          {children}
+          {error && <InlineMessage tone="error">{error}</InlineMessage>}
+          <SheetActions>
+            <Button variant="secondary" onClick={dismiss} disabled={busy}>
+              {cancelLabel ?? t("common.cancel")}
+            </Button>
+            <Button
+              variant={tone === "danger" ? "danger" : "primary"}
+              busy={busy}
+              disabled={confirmDisabled}
+              onClick={confirm}
+            >
+              {confirmLabel}
+            </Button>
+          </SheetActions>
+        </>
       )}
-      {children}
-      {error && <InlineMessage tone="error">{error}</InlineMessage>}
-      <SheetActions>
-        <Button variant="secondary" onClick={dismiss} disabled={busy}>
-          {cancelLabel ?? t("common.cancel")}
-        </Button>
-        <Button
-          variant={tone === "danger" ? "danger" : "primary"}
-          busy={busy}
-          disabled={confirmDisabled}
-          onClick={confirm}
-        >
-          {confirmLabel}
-        </Button>
-      </SheetActions>
-      </>}
     </Sheet>
   );
 }
@@ -508,22 +563,26 @@ export function ChoiceSheet<T extends string>({
 }) {
   return (
     <Sheet title={title} onClose={onClose}>
-      {(dismiss) =>
-      <div className="set-group set-group--sheet" role="radiogroup" aria-label={title}>
-        {options.map((option) => (
-          <RadioRow
-            key={option.value}
-            title={option.label}
-            description={option.description}
-            selected={option.value === value}
-            onSelect={() => {
-              onSelect(option.value);
-              dismiss();
-            }}
-          />
-        ))}
-      </div>
-      }
+      {(dismiss) => (
+        <div
+          className="set-group set-group--sheet"
+          role="radiogroup"
+          aria-label={title}
+        >
+          {options.map((option) => (
+            <RadioRow
+              key={option.value}
+              title={option.label}
+              description={option.description}
+              selected={option.value === value}
+              onSelect={() => {
+                onSelect(option.value);
+                dismiss();
+              }}
+            />
+          ))}
+        </div>
+      )}
     </Sheet>
   );
 }
@@ -590,7 +649,13 @@ export function TextField({
   trailing?: ReactNode;
 } & InputHTMLAttributes<HTMLInputElement>) {
   return (
-    <FieldFrame id={id} label={label} error={error} hint={hint} optional={optional}>
+    <FieldFrame
+      id={id}
+      label={label}
+      error={error}
+      hint={hint}
+      optional={optional}
+    >
       <div className={`input-wrap ${error ? "input-wrap--error" : ""}`}>
         {icon && <Icon name={icon} size={18} />}
         <input
@@ -614,7 +679,10 @@ export function TextAreaField({
   max,
   value,
   ...input
-}: FieldBase & { max?: number; value: string } & TextareaHTMLAttributes<HTMLTextAreaElement>) {
+}: FieldBase & {
+  max?: number;
+  value: string;
+} & TextareaHTMLAttributes<HTMLTextAreaElement>) {
   const length = value.trim().length;
   return (
     <FieldFrame
@@ -625,7 +693,10 @@ export function TextAreaField({
       optional={optional}
       counter={
         max ? (
-          <span className={`set-counter ${length > max ? "is-over" : ""}`} aria-live="polite">
+          <span
+            className={`set-counter ${length > max ? "is-over" : ""}`}
+            aria-live="polite"
+          >
             {length}/{max}
           </span>
         ) : undefined
@@ -651,10 +722,20 @@ export function SelectField({
   optional,
   children,
   ...select
-}: FieldBase & { children: ReactNode } & SelectHTMLAttributes<HTMLSelectElement>) {
+}: FieldBase & {
+  children: ReactNode;
+} & SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <FieldFrame id={id} label={label} error={error} hint={hint} optional={optional}>
-      <div className={`input-wrap set-select ${error ? "input-wrap--error" : ""}`}>
+    <FieldFrame
+      id={id}
+      label={label}
+      error={error}
+      hint={hint}
+      optional={optional}
+    >
+      <div
+        className={`input-wrap set-select ${error ? "input-wrap--error" : ""}`}
+      >
         <select
           id={id}
           {...select}
@@ -670,10 +751,14 @@ export function SelectField({
 }
 
 export function PasswordField(
-  props: Omit<Parameters<typeof TextField>[0], "type" | "trailing" | "icon"> & { visible: boolean },
+  props: Omit<Parameters<typeof TextField>[0], "type" | "trailing" | "icon"> & {
+    visible: boolean;
+  },
 ) {
   const { visible, ...rest } = props;
-  return <TextField {...rest} icon="lock" type={visible ? "text" : "password"} />;
+  return (
+    <TextField {...rest} icon="lock" type={visible ? "text" : "password"} />
+  );
 }
 
 export function ChipGroup<T extends string>({
@@ -756,5 +841,7 @@ export function SuccessPanel({
 }
 
 export function toggleInList<T>(list: readonly T[], value: T): T[] {
-  return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
+  return list.includes(value)
+    ? list.filter((item) => item !== value)
+    : [...list, value];
 }

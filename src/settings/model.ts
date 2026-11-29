@@ -1,15 +1,6 @@
-/**
- * User-specific settings for MSGI One.
- *
- * Every group below has an initial value (`createDefaultSettings`), a current value
- * (`UserSettings`), available options (exported `*Options` constants), save behaviour
- * (`loadSettings` / `saveSettings`) and validation helpers. The prototype persists to
- * this device's localStorage; an API adapter can replace those two functions later.
- */
-
 export const SETTINGS_VERSION = 1;
 export const APP_VERSION = "1.0.0";
-export const APP_BUILD = "2025.03";
+export const APP_BUILD = "2026.11";
 
 export const themeOptions = ["light", "dark", "system"] as const;
 export type ThemePreference = (typeof themeOptions)[number];
@@ -43,17 +34,26 @@ export const notificationGroups = [
   },
   {
     key: "institution",
-    items: ["institutionalAnnouncements", "communityUpdates", "importantAnnouncements"],
+    items: [
+      "institutionalAnnouncements",
+      "communityUpdates",
+      "importantAnnouncements",
+    ],
   },
 ] as const;
 export type NotificationGroup = (typeof notificationGroups)[number]["key"];
-export type NotificationCategory = (typeof notificationGroups)[number]["items"][number];
+export type NotificationCategory =
+  (typeof notificationGroups)[number]["items"][number];
 export type Weekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export const weekdays: Weekday[] = [1, 2, 3, 4, 5, 6, 0];
 
-export type QuietHours = { enabled: boolean; start: string; end: string; days: Weekday[] };
+export type QuietHours = {
+  enabled: boolean;
+  start: string;
+  end: string;
+  days: Weekday[];
+};
 export type NotificationSettings = {
-  /** Master switch. Turning it off pauses delivery but keeps individual choices. */
   enabled: boolean;
   categories: Record<NotificationCategory, boolean>;
   push: boolean;
@@ -61,7 +61,11 @@ export type NotificationSettings = {
   quietHours: QuietHours;
 };
 
-export const profileVisibilityOptions = ["alumni", "private", "public"] as const;
+export const profileVisibilityOptions = [
+  "alumni",
+  "private",
+  "public",
+] as const;
 export type ProfileVisibility = (typeof profileVisibilityOptions)[number];
 export const personalFields = [
   "email",
@@ -76,14 +80,18 @@ export const personalFields = [
 export type PersonalField = (typeof personalFields)[number];
 export const audienceOptions = ["alumni", "connections", "none"] as const;
 export type Audience = (typeof audienceOptions)[number];
-export type BlockedUser = { id: string; name: string; department: string; year: string };
+export type BlockedUser = {
+  id: string;
+  name: string;
+  department: string;
+  year: string;
+};
 export type PrivacySettings = {
   profileVisibility: ProfileVisibility;
   fields: Record<PersonalField, boolean>;
   messageRequests: Audience;
   directContact: Audience;
   nonConnectionMessages: boolean;
-  /** Only city and approximate distance are ever shared; precise location is never stored. */
   locationVisible: boolean;
   blocked: BlockedUser[];
 };
@@ -148,7 +156,12 @@ export const careerOptions = [
   "freelance",
   "higherStudies",
 ] as const;
-export const opportunityOptions = ["jobs", "internships", "startups", "research"] as const;
+export const opportunityOptions = [
+  "jobs",
+  "internships",
+  "startups",
+  "research",
+] as const;
 export const mentorshipOptions = [
   "mentoring",
   "seekingMentor",
@@ -165,7 +178,6 @@ export type CommunitySettings = {
   mentorship: Record<(typeof mentorshipOptions)[number], boolean>;
   mentorshipNote: string;
   communication: (typeof communicationOptions)[number];
-  /** Community preferences stay private unless the member opts in. */
   shareOnProfile: boolean;
 };
 
@@ -213,35 +225,34 @@ export type UserSettings = {
 };
 export type SettingsSection = Exclude<keyof UserSettings, "version">;
 
-const daysAgo = (days: number, now = Date.now()) =>
-  new Date(now - days * 24 * 60 * 60 * 1000).toISOString();
-const hoursAgo = (hours: number, now = Date.now()) =>
-  new Date(now - hours * 60 * 60 * 1000).toISOString();
+const LEGACY_MOCK_SESSION_IDS = new Set(["session-iphone", "session-windows"]);
+const LEGACY_MOCK_LOGIN_IDS = new Set(["login-1", "login-2", "login-3"]);
+const LEGACY_MOCK_BLOCKED_IDS = new Set(["blocked-1", "blocked-2"]);
+const LEGACY_MOCK_MEDIA_IDS = new Set(["media-1", "media-2", "media-3"]);
 
-/** Fictional sample member used until real authentication provides account data. */
+/** Signed-out appearance fallback only; overwritten immediately by Supabase Auth upon login. */
 export function createSampleAccount(): AccountInfo {
   return {
-    id: 100,
-    fullName: "Aarav Kumar",
-    email: "aarav.kumar@example.com",
-    phone: "+91 98765 43210",
-    department: "Computer Science",
-    graduationYear: "2020",
+    id: 0,
+    fullName: "MSGI Member",
+    email: "",
+    phone: "",
+    department: "MSGI Alumni",
+    graduationYear: "—",
     institution: "Meenakshi Sundararajan Group of Institutions",
     status: "alumni",
-    verified: true,
-    role: "Senior Product Designer",
-    company: "Freshworks",
+    verified: false,
+    role: "Alumni",
+    company: "MSGI Network",
     city: "Chennai",
-    avatar:
-      "https://images.unsplash.com/photo-1589386417686-0d34b5903d23?auto=format&fit=crop&w=300&q=85",
-    connectedAccounts: { linkedin: true, google: false },
+    avatar: "",
+    connectedAccounts: { linkedin: false, google: false },
   };
 }
 
 export function createDefaultSettings(
   account: AccountInfo = createSampleAccount(),
-  now = Date.now(),
+  _now = Date.now(),
 ): UserSettings {
   return {
     version: SETTINGS_VERSION,
@@ -266,7 +277,12 @@ export function createDefaultSettings(
       },
       push: true,
       email: true,
-      quietHours: { enabled: false, start: "22:00", end: "07:00", days: [0, 1, 2, 3, 4, 5, 6] },
+      quietHours: {
+        enabled: false,
+        start: "22:00",
+        end: "07:00",
+        days: [0, 1, 2, 3, 4, 5, 6],
+      },
     },
     language: "en",
     privacy: {
@@ -284,98 +300,43 @@ export function createDefaultSettings(
       messageRequests: "alumni",
       directContact: "connections",
       nonConnectionMessages: true,
-      locationVisible: true,
-      blocked: [
-        { id: "blocked-1", name: "Rohan Varma", department: "Civil Engineering", year: "2017" },
-        { id: "blocked-2", name: "Meera Iyer", department: "Business Administration", year: "2015" },
-      ],
+      locationVisible: false,
+      blocked: [],
     },
     security: {
       twoFactor: false,
       twoFactorMethod: "app",
       recoveryEmail: "",
       recoveryPhone: account.phone,
-      passwordChangedAt: daysAgo(96, now),
+      passwordChangedAt: "",
       suspiciousLoginAlerts: true,
       securityAlerts: true,
-      sessions: [
-        {
-          id: "session-iphone",
-          device: "iPhone 14",
-          type: "phone",
-          location: "Chennai, India",
-          lastActive: hoursAgo(5, now),
-        },
-        {
-          id: "session-windows",
-          device: "Chrome on Windows",
-          type: "laptop",
-          location: "Bengaluru, India",
-          lastActive: daysAgo(3, now),
-        },
-      ],
-      loginActivity: [
-        {
-          id: "login-1",
-          device: "iPhone 14",
-          type: "phone",
-          location: "Chennai, India",
-          time: hoursAgo(5, now),
-          status: "success",
-        },
-        {
-          id: "login-2",
-          device: "Chrome on Windows",
-          type: "laptop",
-          location: "Bengaluru, India",
-          time: daysAgo(3, now),
-          status: "success",
-        },
-        {
-          id: "login-3",
-          device: "Unknown Android device",
-          type: "phone",
-          location: "Outside India",
-          time: daysAgo(12, now),
-          status: "blocked",
-        },
-      ],
+      sessions: [],
+      loginActivity: [],
     },
     community: {
-      networkingInterests: ["design", "software", "career"],
-      industries: ["saas", "it"],
-      careerPreferences: ["leadership"],
-      opportunities: { jobs: true, internships: false, startups: true, research: false },
-      mentorship: { mentoring: true, seekingMentor: false, networking: true, careerGuidance: true },
+      networkingInterests: [],
+      industries: [],
+      careerPreferences: [],
+      opportunities: {
+        jobs: true,
+        internships: false,
+        startups: false,
+        research: false,
+      },
+      mentorship: {
+        mentoring: false,
+        seekingMentor: false,
+        networking: true,
+        careerGuidance: false,
+      },
       mentorshipNote: "",
       communication: "inApp",
       shareOnProfile: false,
     },
     storage: {
-      cacheBytes: 48.6 * 1024 * 1024,
-      media: [
-        {
-          id: "media-1",
-          name: "Leaders-Table-invite.pdf",
-          kind: "document",
-          bytes: 1.8 * 1024 * 1024,
-          source: "Karthik Raj",
-        },
-        {
-          id: "media-2",
-          name: "Chennai-chapter-meetup.jpg",
-          kind: "image",
-          bytes: 3.4 * 1024 * 1024,
-          source: "Priya Raman",
-        },
-        {
-          id: "media-3",
-          name: "Portfolio-review-notes.pdf",
-          kind: "document",
-          bytes: 0.9 * 1024 * 1024,
-          source: "Anjali Krishnan",
-        },
-      ],
+      cacheBytes: 0,
+      media: [],
       autoDownload: true,
       wifiOnly: true,
     },
@@ -384,7 +345,8 @@ export function createDefaultSettings(
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-export const settingsStorageKey = (accountId: number) => `msgi-one.settings.v1.${accountId}`;
+export const settingsStorageKey = (accountId: number) =>
+  `msgi-one.settings.v1.${accountId}`;
 
 function browserStorage(): StorageLike | null {
   try {
@@ -397,30 +359,40 @@ function browserStorage(): StorageLike | null {
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-/** Keeps stored values only when they match the default's shape. */
 function mergeWithDefaults<T>(defaults: T, stored: unknown): T {
   if (isPlainObject(defaults)) {
     if (!isPlainObject(stored)) return defaults;
     const result: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(defaults)) result[key] = mergeWithDefaults(value, stored[key]);
+    for (const [key, value] of Object.entries(defaults))
+      result[key] = mergeWithDefaults(value, stored[key]);
     return result as T;
   }
-  if (Array.isArray(defaults)) return (Array.isArray(stored) ? stored : defaults) as T;
+  if (Array.isArray(defaults))
+    return (Array.isArray(stored) ? stored : defaults) as T;
   return (typeof stored === typeof defaults ? stored : defaults) as T;
 }
 
-const oneOf = <T extends string>(options: readonly T[], value: string, fallback: T): T =>
+const oneOf = <T extends string>(
+  options: readonly T[],
+  value: string,
+  fallback: T,
+): T =>
   (options as readonly string[]).includes(value) ? (value as T) : fallback;
 
-const pick = <T extends string>(options: readonly T[], values: readonly unknown[]): T[] =>
-  options.filter((option) => values.includes(option));
+const pick = <T extends string>(
+  options: readonly T[],
+  values: readonly unknown[],
+): T[] => options.filter((option) => values.includes(option));
+
 const hasStrings = (value: unknown, keys: string[]) =>
   isPlainObject(value) && keys.every((key) => typeof value[key] === "string");
 
-export function normalizeSettings(stored: unknown, account?: AccountInfo): UserSettings {
+export function normalizeSettings(
+  stored: unknown,
+  account?: AccountInfo,
+): UserSettings {
   const defaults = createDefaultSettings(account);
   const merged = mergeWithDefaults(defaults, stored);
-  // The authenticated account owns identity and institution-verified fields.
   if (account) {
     merged.account = {
       ...merged.account,
@@ -433,17 +405,37 @@ export function normalizeSettings(stored: unknown, account?: AccountInfo): UserS
     };
   }
   merged.version = SETTINGS_VERSION;
-  merged.appearance.theme = oneOf(themeOptions, merged.appearance.theme, "system");
-  merged.appearance.textSize = oneOf(textSizeOptions, merged.appearance.textSize, "default");
+  merged.appearance.theme = oneOf(
+    themeOptions,
+    merged.appearance.theme,
+    "system",
+  );
+  merged.appearance.textSize = oneOf(
+    textSizeOptions,
+    merged.appearance.textSize,
+    "default",
+  );
   merged.language = oneOf(languageOptions, merged.language, "en");
   merged.privacy.profileVisibility = oneOf(
     profileVisibilityOptions,
     merged.privacy.profileVisibility,
     "alumni",
   );
-  merged.privacy.messageRequests = oneOf(audienceOptions, merged.privacy.messageRequests, "alumni");
-  merged.privacy.directContact = oneOf(audienceOptions, merged.privacy.directContact, "connections");
-  merged.security.twoFactorMethod = oneOf(twoFactorMethods, merged.security.twoFactorMethod, "app");
+  merged.privacy.messageRequests = oneOf(
+    audienceOptions,
+    merged.privacy.messageRequests,
+    "alumni",
+  );
+  merged.privacy.directContact = oneOf(
+    audienceOptions,
+    merged.privacy.directContact,
+    "connections",
+  );
+  merged.security.twoFactorMethod = oneOf(
+    twoFactorMethods,
+    merged.security.twoFactorMethod,
+    "app",
+  );
   merged.community.communication = oneOf(
     communicationOptions,
     merged.community.communication,
@@ -453,22 +445,38 @@ export function normalizeSettings(stored: unknown, account?: AccountInfo): UserS
     merged.notifications.quietHours.days.includes(day),
   );
   const community = merged.community;
-  community.networkingInterests = pick(networkingInterestOptions, community.networkingInterests);
+  community.networkingInterests = pick(
+    networkingInterestOptions,
+    community.networkingInterests,
+  );
   community.industries = pick(industryOptions, community.industries);
-  community.careerPreferences = pick(careerOptions, community.careerPreferences);
-  merged.privacy.blocked = merged.privacy.blocked.filter((user) =>
-    hasStrings(user, ["id", "name", "department", "year"]),
+  community.careerPreferences = pick(
+    careerOptions,
+    community.careerPreferences,
+  );
+  merged.privacy.blocked = merged.privacy.blocked.filter(
+    (user) =>
+      hasStrings(user, ["id", "name", "department", "year"]) &&
+      !LEGACY_MOCK_BLOCKED_IDS.has(user.id),
   );
   merged.storage.media = merged.storage.media.filter(
-    (item) => hasStrings(item, ["id", "name", "kind", "source"]) && Number.isFinite(item.bytes),
+    (item) =>
+      hasStrings(item, ["id", "name", "kind", "source"]) &&
+      Number.isFinite(item.bytes) &&
+      !LEGACY_MOCK_MEDIA_IDS.has(item.id),
   );
   merged.storage.cacheBytes = Math.max(0, merged.storage.cacheBytes);
   merged.security.sessions = merged.security.sessions.filter(
     (session) =>
-      hasStrings(session, ["id", "device", "type", "location", "lastActive"]) && !session.current,
+      hasStrings(session, ["id", "device", "type", "location", "lastActive"]) &&
+      !session.current &&
+      !LEGACY_MOCK_SESSION_IDS.has(session.id),
   );
-  merged.security.loginActivity = merged.security.loginActivity.filter((event) =>
-    hasStrings(event, ["id", "device", "type", "location", "time", "status"]),
+  merged.security.loginActivity = merged.security.loginActivity.filter(
+    (event) =>
+      hasStrings(event, ["id", "device", "type", "location", "time", "status"]) &&
+      !LEGACY_MOCK_LOGIN_IDS.has(event.id) &&
+      event.location !== "Kolkata",
   );
   return merged;
 }
@@ -490,15 +498,19 @@ export function saveSettings(
   storage: StorageLike | null = browserStorage(),
 ): boolean {
   try {
-    // The current-device session is derived at runtime, so it is not persisted.
     const persisted = {
       ...settings,
       security: {
         ...settings.security,
-        sessions: settings.security.sessions.filter((session) => !session.current),
+        sessions: settings.security.sessions.filter(
+          (session) => !session.current,
+        ),
       },
     };
-    storage?.setItem(settingsStorageKey(settings.account.id), JSON.stringify(persisted));
+    storage?.setItem(
+      settingsStorageKey(settings.account.id),
+      JSON.stringify(persisted),
+    );
     return Boolean(storage);
   } catch {
     return false;
@@ -512,11 +524,14 @@ export function clearStoredSettings(
   try {
     storage?.removeItem(settingsStorageKey(accountId));
   } catch {
-    // Storage may be unavailable in private browsing; nothing else to clear.
+    // Storage may be unavailable in private browsing.
   }
 }
 
-export function resolveTheme(theme: ThemePreference, systemPrefersDark: boolean): ResolvedTheme {
+export function resolveTheme(
+  theme: ThemePreference,
+  systemPrefersDark: boolean,
+): ResolvedTheme {
   if (theme === "system") return systemPrefersDark ? "dark" : "light";
   return theme;
 }
@@ -538,7 +553,6 @@ export function validateQuietHours(quiet: QuietHours): QuietHoursError | null {
   return null;
 }
 
-/** Days describe when a quiet period starts; overnight periods continue into the next day. */
 export function isWithinQuietHours(quiet: QuietHours, date: Date): boolean {
   if (!quiet.enabled || validateQuietHours(quiet)) return false;
   const start = parseTime(quiet.start)!;
@@ -546,17 +560,17 @@ export function isWithinQuietHours(quiet: QuietHours, date: Date): boolean {
   const minutes = date.getHours() * 60 + date.getMinutes();
   const day = date.getDay() as Weekday;
   const previousDay = ((day + 6) % 7) as Weekday;
-  if (start < end) return quiet.days.includes(day) && minutes >= start && minutes < end;
+  if (start < end)
+    return quiet.days.includes(day) && minutes >= start && minutes < end;
   if (minutes >= start) return quiet.days.includes(day);
   if (minutes < end) return quiet.days.includes(previousDay);
   return false;
 }
 
-/**
- * Returns the next start (when inactive) or the current end (when active).
- * State can only change at a start or end time, so only those boundaries are checked.
- */
-export function nextQuietHoursChange(quiet: QuietHours, date: Date): Date | null {
+export function nextQuietHoursChange(
+  quiet: QuietHours,
+  date: Date,
+): Date | null {
   if (!quiet.enabled || validateQuietHours(quiet)) return null;
   const active = isWithinQuietHours(quiet, date);
   const boundaries = [parseTime(quiet.start)!, parseTime(quiet.end)!];
@@ -578,16 +592,20 @@ export function nextQuietHoursChange(quiet: QuietHours, date: Date): Date | null
 
 export type NotificationDecision =
   | { deliver: true; channels: ("push" | "email" | "inApp")[] }
-  | { deliver: false; reason: "paused" | "categoryOff" | "quietHours"; until?: Date | null };
+  | {
+      deliver: false;
+      reason: "paused" | "categoryOff" | "quietHours";
+      until?: Date | null;
+    };
 
-/** Single source of truth for whether a notification should alert the member right now. */
 export function getNotificationDecision(
   settings: NotificationSettings,
   category: NotificationCategory,
   date: Date,
 ): NotificationDecision {
   if (!settings.enabled) return { deliver: false, reason: "paused" };
-  if (!settings.categories[category]) return { deliver: false, reason: "categoryOff" };
+  if (!settings.categories[category])
+    return { deliver: false, reason: "categoryOff" };
   if (isWithinQuietHours(settings.quietHours, date))
     return {
       deliver: false,
@@ -619,21 +637,33 @@ export type ValidationError =
 export function validateFullName(value: string): ValidationError | null {
   const name = value.trim().replace(/\s+/g, " ");
   if (!name) return "required";
-  if (name.length < 2 || name.length > 60 || !/^[\p{L}\p{M}][\p{L}\p{M} .'-]*$/u.test(name))
+  if (
+    name.length < 2 ||
+    name.length > 60 ||
+    !/^[\p{L}\p{M}][\p{L}\p{M} .'-]*$/u.test(name)
+  )
     return "nameFormat";
   return null;
 }
 
-export function validateEmail(value: string, current?: string): ValidationError | null {
+export function validateEmail(
+  value: string,
+  current?: string,
+): ValidationError | null {
   const email = value.trim();
   if (!email) return "required";
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return "email";
-  if (current && email.toLowerCase() === current.toLowerCase()) return "emailSame";
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email))
+    return "email";
+  if (current && email.toLowerCase() === current.toLowerCase())
+    return "emailSame";
   return null;
 }
 
 export const normalizePhone = (value: string) => value.replace(/[\s()-]/g, "");
-export function validatePhone(value: string, current?: string): ValidationError | null {
+export function validatePhone(
+  value: string,
+  current?: string,
+): ValidationError | null {
   const phone = normalizePhone(value.trim());
   if (!phone) return "required";
   if (!/^\+?\d{10,15}$/.test(phone)) return "phone";
@@ -649,12 +679,18 @@ export function checkPassword(current: string, next: string, confirm: string) {
     different: Boolean(next) && next !== current,
     match: Boolean(next) && next === confirm,
   };
-  return { rules, valid: Boolean(current) && Object.values(rules).every(Boolean) };
+  return {
+    rules,
+    valid: Boolean(current) && Object.values(rules).every(Boolean),
+  };
 }
 
 export const ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
 export const attachmentTypes = ["image/png", "image/jpeg", "application/pdf"];
-export function validateAttachment(file: { type: string; size: number }): ValidationError | null {
+export function validateAttachment(file: {
+  type: string;
+  size: number;
+}): ValidationError | null {
   if (!attachmentTypes.includes(file.type)) return "attachmentType";
   if (file.size > ATTACHMENT_MAX_BYTES) return "attachmentSize";
   return null;
@@ -678,14 +714,17 @@ export function validateSupportRequest(request: SupportRequest) {
   const errors: Partial<Record<keyof SupportRequest, ValidationError>> = {};
   const subject = request.subject.trim();
   if (!subject) errors.subject = "required";
-  else if (subject.length < 5 || subject.length > 100) errors.subject = "subjectLength";
+  else if (subject.length < 5 || subject.length > 100)
+    errors.subject = "subjectLength";
   if (!(supportCategories as readonly string[]).includes(request.category))
     errors.category = "required";
   const description = request.description.trim();
   if (!description) errors.description = "required";
   else if (description.length < 20) errors.description = "descriptionShort";
   else if (description.length > 1000) errors.description = "descriptionLong";
-  const attachmentError = request.attachment ? validateAttachment(request.attachment) : null;
+  const attachmentError = request.attachment
+    ? validateAttachment(request.attachment)
+    : null;
   if (attachmentError) errors.attachment = attachmentError;
   return errors;
 }
@@ -696,7 +735,9 @@ export function validateMentorshipNote(note: string): ValidationError | null {
 
 /* ---------- Profile sharing ---------- */
 
-export function profileShareSlug(account: Pick<AccountInfo, "id" | "fullName">) {
+export function profileShareSlug(
+  account: Pick<AccountInfo, "id" | "fullName">,
+) {
   const name = account.fullName
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -706,8 +747,10 @@ export function profileShareSlug(account: Pick<AccountInfo, "id" | "fullName">) 
   return name ? `${name}-${account.id}` : String(account.id);
 }
 
-/** Unique destination per member: the numeric ID is authoritative, the name is readable. */
-export function buildProfileShareUrl(account: Pick<AccountInfo, "id" | "fullName">, base: string) {
+export function buildProfileShareUrl(
+  account: Pick<AccountInfo, "id" | "fullName">,
+  base: string,
+) {
   const url = new URL(base);
   url.search = "";
   url.hash = "";
@@ -730,20 +773,25 @@ export class NetworkError extends Error {
   }
 }
 
-/**
- * Stands in for a server call. It fails when the browser is offline so failure
- * states are real, but nothing leaves the device.
- */
 export function simulateRequest<T>(
   result: T,
-  { delay = 650, isOnline = () => typeof navigator === "undefined" || navigator.onLine } = {},
+  {
+    delay = 300,
+    isOnline = () => typeof navigator === "undefined" || navigator.onLine,
+  } = {},
 ): Promise<T> {
   return new Promise((resolve, reject) => {
-    setTimeout(() => (isOnline() ? resolve(result) : reject(new NetworkError())), delay);
+    setTimeout(
+      () => (isOnline() ? resolve(result) : reject(new NetworkError())),
+      delay,
+    );
   });
 }
 
-export function describeDevice(userAgent: string): { device: string; type: DeviceType } {
+export function describeDevice(userAgent: string): {
+  device: string;
+  type: DeviceType;
+} {
   const browser = /Edg\//.test(userAgent)
     ? "Edge"
     : /Firefox\//.test(userAgent)
@@ -752,11 +800,16 @@ export function describeDevice(userAgent: string): { device: string; type: Devic
         ? "Chrome"
         : /Safari\//.test(userAgent)
           ? "Safari"
-          : "Browser";
-  if (/iPhone/.test(userAgent)) return { device: `${browser} on iPhone`, type: "phone" };
-  if (/iPad/.test(userAgent)) return { device: `${browser} on iPad`, type: "tablet" };
+          : "App";
+  if (/iPhone/.test(userAgent))
+    return { device: `${browser} on iPhone`, type: "phone" };
+  if (/iPad/.test(userAgent))
+    return { device: `${browser} on iPad`, type: "tablet" };
   if (/Android/.test(userAgent))
-    return { device: `${browser} on Android`, type: /Mobile/.test(userAgent) ? "phone" : "tablet" };
+    return {
+      device: `${browser} on Android`,
+      type: /Mobile/.test(userAgent) ? "phone" : "tablet",
+    };
   const os = /Mac OS X|Macintosh/.test(userAgent)
     ? "macOS"
     : /Windows/.test(userAgent)
@@ -769,10 +822,10 @@ export function describeDevice(userAgent: string): { device: string; type: Devic
   return { device: `${browser} on ${os}`, type: "laptop" };
 }
 
-/** Approximate region from the time zone only; no geolocation permission is requested. */
 export function approximateRegion(timeZone: string) {
   const city = timeZone.split("/").pop()?.replace(/_/g, " ");
-  return city === "Calcutta" ? "Kolkata" : city || "";
+  if (city === "Calcutta" || city === "Kolkata") return "India";
+  return city || "India";
 }
 
 export function createCurrentSession(now = new Date()): Session {
@@ -780,9 +833,11 @@ export function createCurrentSession(now = new Date()): Session {
   const { device, type } = describeDevice(ua);
   let region = "";
   try {
-    region = approximateRegion(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    region = approximateRegion(
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+    );
   } catch {
-    region = "";
+    region = "India";
   }
   return {
     id: "session-current",
@@ -807,7 +862,9 @@ export function formatBytes(bytes: number, locale = "en") {
 }
 
 export function formatRelative(iso: string, locale: string, now = Date.now()) {
-  const diff = new Date(iso).getTime() - now;
+  const ts = iso ? new Date(iso).getTime() : Number.NaN;
+  if (!Number.isFinite(ts)) return "";
+  const diff = ts - now;
   const formatter = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
   const minutes = Math.round(diff / 60000);
   if (Math.abs(minutes) < 60) return formatter.format(minutes, "minute");
@@ -822,7 +879,10 @@ export function formatClock(value: string, locale: string) {
   const minutes = parseTime(value);
   if (minutes === null) return value;
   const date = new Date(2025, 0, 6, Math.floor(minutes / 60), minutes % 60);
-  return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
+  return new Intl.DateTimeFormat(locale, {
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
 }
 
 export function createReference(prefix: string) {

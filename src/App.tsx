@@ -1,5 +1,6 @@
 import {
-  ReactNode,
+  type FormEvent,
+  type ReactNode,
   Suspense,
   lazy,
   useCallback,
@@ -9,6 +10,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { Capacitor } from "@capacitor/core";
+import { App as CapacitorApp } from "@capacitor/app";
 import feedNavLogo from "./assets/msgi-feed-nav.png";
 import { AuthFlow } from "./auth/AuthFlow";
 import { requireVerified, type MembershipSession } from "./auth/model";
@@ -71,6 +74,7 @@ import {
 import type { ReportablePerson, SettingsRoute } from "./settings/ui";
 import type { ActiveChatTarget } from "./messaging/Messaging";
 import { useAuth } from "./backend/AuthContext";
+import { supabase } from "./backend/supabase";
 import {
   getUnreadNotificationCount,
   subscribeToNotifications,
@@ -120,6 +124,7 @@ import {
   getInboxConversations,
   getOrCreateDirectConversation,
 } from "./backend/messaging";
+import { AvatarCropperModal } from "./ui/AvatarCropperModal";
 
 const MessagingInbox = lazy(() =>
   import("./messaging/Messaging").then((module) => ({
@@ -176,12 +181,52 @@ const INSTITUTION_NAMES: Record<string, string> = {
   MCW: "Meenakshi College for Women",
 };
 
-/** Adds this device as the current session; a fresh sign-in is also recorded as login activity. */
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message;
+  if (typeof err === "object" && err !== null && "message" in err) {
+    const msg = String((err as { message?: unknown }).message ?? "").trim();
+    if (msg) return msg;
+  }
+  return fallback;
+}
+
+function getPublicShareBaseUrl(): string {
+  const configured = (
+    import.meta as unknown as { env?: Record<string, string | undefined> }
+  ).env?.VITE_PUBLIC_APP_URL?.trim();
+  if (configured) return configured;
+
+  if (typeof window === "undefined") return "https://msgione.app";
+  if (
+    Capacitor.isNativePlatform() ||
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1"
+  ) {
+    return "https://msgione.app";
+  }
+  return window.location.href;
+}
+
+/** Keeps only the real current device session and records login activity using the user's real city. */
 function withCurrentSession(
   settings: UserSettings,
   recordLogin: boolean,
 ): UserSettings {
-  const session = createCurrentSession();
+  const baseSession = createCurrentSession();
+  const realLocation = settings.account.city?.trim()
+    ? `${settings.account.city.trim()}, India`
+    : "Chennai, India";
+  const realDevice = Capacitor.isNativePlatform()
+    ? "MSGI One on Android"
+    : baseSession.device;
+
+  const session = {
+    ...baseSession,
+    device: realDevice,
+    location: realLocation,
+    current: true,
+  };
+
   const login: LoginEvent = {
     id: `login-${Date.now()}`,
     device: session.device,
@@ -190,17 +235,24 @@ function withCurrentSession(
     time: session.lastActive,
     status: "success",
   };
+
+  const realLoginHistory = settings.security.loginActivity.filter(
+    (entry) =>
+      !entry.location.toLowerCase().includes("kolkata") &&
+      entry.device !== "iPhone 14" &&
+      entry.device !== "Chrome on Windows",
+  );
+
   return {
     ...settings,
     security: {
       ...settings.security,
-      sessions: [
-        session,
-        ...settings.security.sessions.filter((item) => !item.current),
-      ],
+      sessions: [session],
       loginActivity: recordLogin
-        ? [login, ...settings.security.loginActivity].slice(0, 12)
-        : settings.security.loginActivity,
+        ? [login, ...realLoginHistory].slice(0, 12)
+        : realLoginHistory.length > 0
+          ? realLoginHistory
+          : [login],
     },
   };
 }
@@ -1096,9 +1148,14 @@ function MapScreen({
   onProfile: () => void;
   markers: AlumniMapMarker[];
   onRefreshMarkers: (center?: Coordinates) => Promise<void>;
-  onEnableLocation: (visible: boolean) => Promise<void>;
+  onEnableLocation: (visible: boolean, skipGps?: boolean) => Promise<void>;
 }) {
   const [search, setSearch] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [searchingPlace, setSearchingPlace] = useState(false);
+  const [placeResults, setPlaceResults] = useState<
+    Array<{ name: string; lat: number; lng: number }>
+  >([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [lastSelected, setLastSelected] = useState<AlumniMapMarker | null>(
     null,
@@ -1273,6 +1330,59 @@ function MapScreen({
     }
   };
 
+  const handleMapSearch = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const q = search.trim();
+    if (!q) {
+      setPlaceResults([]);
+      return;
+    }
+
+    // 1. If an active alumnus matches directly, pan straight to them
+    if (filteredMarkers.length === 1) {
+      const match = filteredMarkers[0];
+      setSelectedId(match.userId);
+      panToCenter(match.position);
+      setSearchFocused(false);
+      (document.activeElement as HTMLElement | null)?.blur();
+      return;
+    }
+
+    // 2. Otherwise geocode the city / area name via OpenStreetMap Nominatim
+    setSearchingPlace(true);
+    setMapNote(null);
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=4&q=${encodeURIComponent(q)}`,
+        { headers: { Accept: "application/json" } },
+      );
+      const rows = (await res.json()) as Array<{
+        display_name: string;
+        lat: string;
+        lon: string;
+      }>;
+      const parsed = rows
+        .map((r) => ({
+          name: r.display_name,
+          lat: Number(r.lat),
+          lng: Number(r.lon),
+        }))
+        .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lng));
+
+      setPlaceResults(parsed);
+      if (parsed.length > 0) {
+        panToCenter({ lat: parsed[0].lat, lng: parsed[0].lng });
+        setMapNote(`Showing ${parsed[0].name.split(",")[0]}`);
+      } else {
+        setMapNote(`No location found for "${q}".`);
+      }
+    } catch {
+      setMapNote("Could not search places right now.");
+    } finally {
+      setSearchingPlace(false);
+    }
+  };
+
   const handleLocateMe = async () => {
     if (locating) return;
     setLocating(true);
@@ -1280,68 +1390,150 @@ function MapScreen({
     try {
       const saved = await updateLiveLocationWithLabel({ isSharing: true });
       const center = { lat: saved.latitude, lng: saved.longitude };
-      await onEnableLocation(true);
+      await onEnableLocation(true, true);
       await onRefreshMarkers(center);
       panToCenter(center);
       setMapNote(
         `Live pin active${saved.location_label ? ` (${saved.location_label})` : ""}.`,
       );
     } catch (err) {
-      setMapNote(
-        err instanceof Error
-          ? err.message
-          : "Could not access device location.",
-      );
+      setMapNote(extractErrorMessage(err, "Could not access device location."));
     } finally {
       setLocating(false);
     }
   };
 
   return (
-    <div className="screen map-screen">
+    <div
+      className={`screen map-screen ${searchFocused ? "map-screen--typing" : ""}`}
+    >
       <div className="map-canvas">
         <div
           ref={mapHostRef}
-          style={{
-            position: "absolute",
-            inset: 0,
-            zIndex: 1,
-            touchAction: "none",
-          }}
+          className="msgi-map-host"
           aria-label="Interactive alumni map"
         />
-        <div className="map-header curved-header" style={{ zIndex: 10 }}>
-          <MainHeader person={profile} onProfile={onProfile} />
-          <div className="map-title-row">
-            <h1>Alumni map</h1>
-            <button
-              className="icon-button"
-              onClick={() => void onRefreshMarkers()}
-              aria-label="Refresh alumni locations"
-            >
-              <Icon name="sliders" />
-            </button>
+
+        <div className="msgi-map-top-stack">
+          <div className="map-header curved-header">
+            <MainHeader person={profile} onProfile={onProfile} />
+            <div className="map-title-row">
+              <h1>Alumni map</h1>
+              <button
+                className="icon-button"
+                onClick={() => void onRefreshMarkers()}
+                aria-label="Refresh alumni locations"
+              >
+                <Icon name="sliders" />
+              </button>
+            </div>
           </div>
-        </div>
-        <div className="map-search search-box" style={{ zIndex: 10 }}>
-          <Icon name="search" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search a city, area or alumnus"
-          />
+
+          <form
+            className="map-search map-search-wrap search-box"
+            onSubmit={(e) => void handleMapSearch(e)}
+          >
+            <Icon name="search" />
+            <input
+              value={search}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() =>
+                window.setTimeout(() => setSearchFocused(false), 180)
+              }
+              onChange={(e) => {
+                setSearch(e.target.value);
+                if (!e.target.value.trim()) setPlaceResults([]);
+              }}
+              placeholder="Search a city, area or alumnus"
+            />
+            {search && (
+              <button
+                type="button"
+                className="map-search__clear"
+                aria-label="Clear map search"
+                onClick={() => {
+                  setSearch("");
+                  setPlaceResults([]);
+                }}
+              >
+                <Icon name="close" size={16} />
+              </button>
+            )}
+            <button
+              type="submit"
+              className="map-search__go"
+              aria-label="Search map"
+              disabled={searchingPlace}
+            >
+              {searchingPlace ? "…" : "Go"}
+            </button>
+
+            {searchFocused && search.trim().length > 0 && (
+              <div className="map-search-results">
+                {filteredMarkers.slice(0, 4).map((m) => (
+                  <button
+                    key={m.userId}
+                    type="button"
+                    onMouseDown={(ev) => ev.preventDefault()}
+                    onClick={() => {
+                      setSelectedId(m.userId);
+                      panToCenter(m.position);
+                      setSearchFocused(false);
+                      (document.activeElement as HTMLElement | null)?.blur();
+                    }}
+                  >
+                    <Icon name="users" size={16} />
+                    <span>
+                      <b>{m.fullName}</b>
+                      <small>
+                        {m.locationLabel || m.city || "Live alumni pin"}
+                      </small>
+                    </span>
+                  </button>
+                ))}
+                {placeResults.map((place, idx) => (
+                  <button
+                    key={`${place.lat}-${place.lng}-${idx}`}
+                    type="button"
+                    onMouseDown={(ev) => ev.preventDefault()}
+                    onClick={() => {
+                      panToCenter({ lat: place.lat, lng: place.lng });
+                      setMapNote(`Showing ${place.name.split(",")[0]}`);
+                      setSearchFocused(false);
+                      (document.activeElement as HTMLElement | null)?.blur();
+                    }}
+                  >
+                    <Icon name="pin" size={16} />
+                    <span>
+                      <b>{place.name.split(",")[0]}</b>
+                      <small>{place.name}</small>
+                    </span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onMouseDown={(ev) => ev.preventDefault()}
+                  onClick={() => void handleMapSearch()}
+                >
+                  <Icon name="search" size={16} />
+                  <span>
+                    <b>Search "{search.trim()}" on map</b>
+                    <small>Find city, street, or area</small>
+                  </span>
+                </button>
+              </div>
+            )}
+          </form>
         </div>
 
         <div
-          className="msgi-map-controls"
-          style={{ bottom: isCardOpen ? "278px" : "150px" }}
+          className={`msgi-map-controls ${isCardOpen ? "msgi-map-controls--raised" : ""}`}
         >
           <button
             type="button"
             className="icon-button"
             aria-label="Zoom in"
             onClick={() => handleZoom(1)}
-            style={{ fontWeight: 700, fontSize: "1.1rem" }}
           >
             +
           </button>
@@ -1350,14 +1542,13 @@ function MapScreen({
             className="icon-button"
             aria-label="Zoom out"
             onClick={() => handleZoom(-1)}
-            style={{ fontWeight: 700, fontSize: "1.1rem" }}
           >
             −
           </button>
           <button
             type="button"
             className="locate-button"
-            onClick={handleLocateMe}
+            onClick={() => void handleLocateMe()}
             disabled={locating}
             aria-label="Share and center my live location"
             title="Share my live location"
@@ -1367,23 +1558,20 @@ function MapScreen({
         </div>
 
         <div
-          className="privacy-note"
-          style={{
-            zIndex: 10,
-            bottom: isCardOpen ? undefined : "96px",
-            transition: "bottom 240ms cubic-bezier(0.22, 1, 0.36, 1)",
-          }}
+          className={`privacy-note ${isCardOpen ? "privacy-note--raised" : ""}`}
         >
           <Icon name="shield" size={15} />
-          {mapNote ??
-            (filteredMarkers.length > 0
-              ? `${filteredMarkers.length} active pin${filteredMarkers.length === 1 ? "" : "s"} · Tap a photo pin to view`
-              : "No active pins · Tap compass to share your location")}
+          <span>
+            {mapNote ??
+              (filteredMarkers.length > 0
+                ? `${filteredMarkers.length} active pin${filteredMarkers.length === 1 ? "" : "s"} · Tap a photo pin to view`
+                : "No active pins · Tap compass to share your location")}
+          </span>
         </div>
 
         <article
           className={`map-preview map-preview--slide ${isCardOpen ? "is-open" : ""}`}
-          style={{ zIndex: 12 }}
+          style={{ zIndex: 25 }}
           aria-hidden={!isCardOpen}
         >
           {cardData && (
@@ -1768,9 +1956,7 @@ function PersonProfile({
       setConnected(true);
       setActionMsg("Connection request sent.");
     } catch (err) {
-      setActionMsg(
-        err instanceof Error ? err.message : "Could not send request.",
-      );
+      setActionMsg(extractErrorMessage(err, "Could not send request."));
     } finally {
       setBusy(false);
     }
@@ -1783,9 +1969,7 @@ function PersonProfile({
     try {
       await onMessageUser(p.userId);
     } catch (err) {
-      setActionMsg(
-        err instanceof Error ? err.message : "Could not start conversation.",
-      );
+      setActionMsg(extractErrorMessage(err, "Could not start conversation."));
     } finally {
       setBusy(false);
     }
@@ -1949,9 +2133,7 @@ function EventsScreen({
     try {
       await onToggleEventRsvp(eventId);
     } catch (err) {
-      setFeedback(
-        err instanceof Error ? err.message : "Could not update registration.",
-      );
+      setFeedback(extractErrorMessage(err, "Could not update registration."));
     } finally {
       setBusyId(null);
     }
@@ -1966,9 +2148,7 @@ function EventsScreen({
       setAppliedIds((prev) => new Set(prev).add(opportunityId));
       setFeedback("Application submitted successfully.");
     } catch (err) {
-      setFeedback(
-        err instanceof Error ? err.message : "Could not submit application.",
-      );
+      setFeedback(extractErrorMessage(err, "Could not submit application."));
     } finally {
       setBusyId(null);
     }
@@ -2192,11 +2372,56 @@ function EditProfile({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [avatarUrl, setAvatarUrl] = useState(
+    liveProfile?.avatar_url || account.avatar || "",
+  );
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
   const [socialDraft, setSocialDraft] = useState<SocialLinksDraft>(() =>
     toSocialLinksDraft(socialLinks),
   );
   const [socialErrors, setSocialErrors] = useState<SocialLinkErrors>({});
   const hasSocialErrors = Object.keys(socialErrors).length > 0;
+
+  useEffect(() => {
+    if (liveProfile?.avatar_url) {
+      setAvatarUrl(liveProfile.avatar_url);
+    }
+  }, [liveProfile?.avatar_url]);
+
+  const handleConfirmCroppedAvatar = async (blob: Blob) => {
+    setUploadingAvatar(true);
+    setSaveError(null);
+    try {
+      const { data: userRes, error: authErr } = await supabase.auth.getUser();
+      if (authErr || !userRes.user) {
+        throw new Error("Sign in again to upload a photo.");
+      }
+
+      const filePath = `${userRes.user.id}/avatar-${Date.now()}.jpg`;
+      const { error: uploadErr } = await supabase.storage
+        .from("avatars")
+        .upload(filePath, blob, { upsert: true, contentType: "image/jpeg" });
+      if (uploadErr) {
+        throw new Error(`Storage upload failed: ${uploadErr.message}`);
+      }
+
+      const { data: urlData } = supabase.storage
+        .from("avatars")
+        .getPublicUrl(filePath);
+      await updateMyProfile({ avatar_url: urlData.publicUrl });
+      setAvatarUrl(urlData.publicUrl);
+      await onProfileSaved();
+      setPendingAvatarFile(null);
+      setSaved(true);
+    } catch (err) {
+      setSaveError(extractErrorMessage(err, "Could not upload profile photo."));
+      setPendingAvatarFile(null);
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
 
   const updateSocialLink = (platform: SocialPlatform, value: string) => {
     setSaved(false);
@@ -2238,9 +2463,7 @@ function EditProfile({
       setSaved(true);
       return true;
     } catch (err) {
-      setSaveError(
-        err instanceof Error ? err.message : "Could not save profile changes.",
-      );
+      setSaveError(extractErrorMessage(err, "Could not save profile changes."));
       setSaved(false);
       return false;
     } finally {
@@ -2281,13 +2504,37 @@ function EditProfile({
             person={{
               name: fullName || account.fullName,
               role: jobTitle || account.role,
-              image: account.avatar,
+              image: avatarUrl,
             }}
             size="xl"
           />
           <div>
             <h3>{fullName || account.fullName}</h3>
             <p>{account.email}</p>
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/*"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                if (picked) {
+                  setSaveError(null);
+                  setSaved(false);
+                  setPendingAvatarFile(picked);
+                }
+                e.currentTarget.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="save-link"
+              style={{ marginTop: "6px", padding: "6px 12px" }}
+              disabled={uploadingAvatar}
+              onClick={() => avatarInputRef.current?.click()}
+            >
+              {uploadingAvatar ? "Uploading…" : "Change photo"}
+            </button>
           </div>
         </div>
         <GlassPanel className="edit-form">
@@ -2411,11 +2658,61 @@ function EditProfile({
           </button>
         </GlassPanel>
       </div>
+      {pendingAvatarFile && (
+        <AvatarCropperModal
+          file={pendingAvatarFile}
+          busy={uploadingAvatar}
+          onCancel={() => setPendingAvatarFile(null)}
+          onConfirm={handleConfirmCroppedAvatar}
+        />
+      )}
     </div>
   );
 }
 
 const disconnectedServices: AppServices = {};
+
+function useKeyboardOpen(): boolean {
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const vv = window.visualViewport;
+    const baseline = { height: vv?.height ?? window.innerHeight };
+
+    const check = () => {
+      const active = document.activeElement as HTMLElement | null;
+      const isInput = Boolean(
+        active &&
+        (active.tagName === "INPUT" ||
+          active.tagName === "TEXTAREA" ||
+          active.tagName === "SELECT" ||
+          active.isContentEditable),
+      );
+      const currentH = vv?.height ?? window.innerHeight;
+      if (!isInput && currentH > baseline.height) {
+        baseline.height = currentH;
+      }
+      const shrunk = baseline.height - currentH > 120;
+      setOpen(shrunk || (isInput && window.innerWidth <= 900));
+    };
+
+    const onFocusOut = () => window.setTimeout(check, 80);
+
+    vv?.addEventListener("resize", check);
+    window.addEventListener("resize", check);
+    document.addEventListener("focusin", check);
+    document.addEventListener("focusout", onFocusOut);
+    return () => {
+      vv?.removeEventListener("resize", check);
+      window.removeEventListener("resize", check);
+      document.removeEventListener("focusin", check);
+      document.removeEventListener("focusout", onFocusOut);
+    };
+  }, []);
+
+  return open;
+}
 
 export default function App({
   services = disconnectedServices,
@@ -2433,6 +2730,11 @@ export default function App({
     clearPasswordRecovery,
   } = useAuth();
 
+  const keyboardOpen = useKeyboardOpen();
+  const [exitHint, setExitHint] = useState(false);
+  const lastBackPressRef = useRef(0);
+  const backHandlerRef = useRef<() => void>(() => {});
+
   const [account, setAccount] = useState(signedInAccount);
   const currentAlumniId: AlumniId = account.id;
   const [signedIn, setSignedIn] = useState(false);
@@ -2440,7 +2742,7 @@ export default function App({
     "register",
   );
   const [settings, setSettings] = useState<UserSettings>(() =>
-    loadSettings(account),
+    withCurrentSession(loadSettings(account), false),
   );
   const [screen, setScreen] = useState<Screen>("home");
   const [overlay, setOverlay] = useState<Overlay>("none");
@@ -2506,7 +2808,7 @@ export default function App({
     image: settings.account.avatar,
   };
 
-  // Hydrate live Supabase profile into settings.account
+  // Hydrate live Supabase profile into settings.account and keep real session city synced
   useEffect(() => {
     if (!signedIn || !authUser) return;
     const primaryRec = academicRecords[0] ?? null;
@@ -2550,10 +2852,15 @@ export default function App({
     };
 
     setAccount(nextAccount);
-    setSettings((current) => ({
-      ...current,
-      account: nextAccount,
-    }));
+    setSettings((current) =>
+      withCurrentSession(
+        {
+          ...current,
+          account: nextAccount,
+        },
+        false,
+      ),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signedIn, authUser?.id, authProfile, authDetails, academicRecords]);
 
@@ -2570,9 +2877,10 @@ export default function App({
       setDepartments(depts);
     } catch (err) {
       setDirectoryError(
-        err instanceof Error
-          ? err.message
-          : "Could not load alumni directory from Supabase.",
+        extractErrorMessage(
+          err,
+          "Could not load alumni directory from Supabase.",
+        ),
       );
     } finally {
       setDirectoryLoading(false);
@@ -2736,25 +3044,27 @@ export default function App({
   );
 
   const handleToggleLocationSharing = useCallback(
-    async (nextVisible: boolean) => {
+    async (nextVisible: boolean, skipGps = false) => {
       setLocationBusy(true);
       setLocationError(null);
       try {
-        if (nextVisible) {
-          await updateLiveLocationWithLabel({ isSharing: true });
-        } else {
-          await setLocationSharing(false);
+        if (!skipGps) {
+          if (nextVisible) {
+            await updateLiveLocationWithLabel({ isSharing: true });
+          } else {
+            await setLocationSharing(false);
+          }
         }
         update("privacy", (current) => ({
           ...current,
           locationVisible: nextVisible,
         }));
-        await loadMapMarkers();
+        if (!skipGps) {
+          await loadMapMarkers();
+        }
       } catch (err) {
         setLocationError(
-          err instanceof Error
-            ? err.message
-            : "Could not update location sharing.",
+          extractErrorMessage(err, "Could not update location sharing."),
         );
       } finally {
         setLocationBusy(false);
@@ -2860,6 +3170,53 @@ export default function App({
     } else setSettingsStack(settingsStack.slice(0, -1));
   };
 
+  // Native Android hardware back button / swipe-back handler
+  backHandlerRef.current = () => {
+    if (!signedIn || resetLink.requested) {
+      if (accessPage !== "login") {
+        returnToLogin();
+        return;
+      }
+    } else {
+      if (overlay === "settings") {
+        settingsBack();
+        return;
+      }
+      if (overlay !== "none") {
+        setEventTarget(null);
+        setOverlay("none");
+        return;
+      }
+      if (screen === "feed" && feedCreationOpen) {
+        setFeedCreationOpen(false);
+        return;
+      }
+      if (screen !== "home") {
+        setScreen("home");
+        return;
+      }
+    }
+
+    const now = Date.now();
+    if (now - lastBackPressRef.current < 2000) {
+      void CapacitorApp.exitApp();
+    } else {
+      lastBackPressRef.current = now;
+      setExitHint(true);
+      window.setTimeout(() => setExitHint(false), 2000);
+    }
+  };
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const handle = CapacitorApp.addListener("backButton", () => {
+      backHandlerRef.current();
+    });
+    return () => {
+      void handle.then((h) => h.remove());
+    };
+  }, []);
+
   const closePreview = () =>
     setOverlay(settingsStack.length ? "settings" : "none");
 
@@ -2871,7 +3228,7 @@ export default function App({
   const openWebsitePreview = () => {
     if (services.membershipAuth) return;
     setAccount(signedInAccount);
-    setSettings(loadSettings(signedInAccount));
+    setSettings(withCurrentSession(loadSettings(signedInAccount), false));
     setAuthNotice(null);
     setPublicViewDismissed(false);
     setScreen("home");
@@ -2891,12 +3248,16 @@ export default function App({
     setScreen("home");
     setOverlay("none");
     setSignedIn(true);
+    void refreshProfile();
     returnToLogin();
   };
 
   const logout = async (notice?: string) => {
-    if (services.membershipAuth)
+    if (services.membershipAuth) {
       await services.membershipAuth.signOut(new AbortController().signal);
+    } else {
+      await supabase.auth.signOut().catch(() => {});
+    }
     setSettings((current) => ({
       ...current,
       security: {
@@ -2918,10 +3279,23 @@ export default function App({
   };
 
   const deleteAccount = () => {
+    const uid = authUser?.id;
     clearStoredSettings(account.id);
     setSocialLinksByAlumni(({ [account.id]: _removed, ...rest }) => rest);
     setSettings(createDefaultSettings(account));
-    void logout(t("delete.notice"));
+    void (async () => {
+      if (uid) {
+        try {
+          await supabase
+            .from("profiles")
+            .update({ account_status: "deactivated" })
+            .eq("user_id", uid);
+        } catch {
+          // Proceed with sign-out even if deactivation fails
+        }
+      }
+      await logout(t("delete.notice"));
+    })();
   };
 
   const reportablePeople: ReportablePerson[] = useMemo(
@@ -2937,12 +3311,10 @@ export default function App({
 
   const profileUrl = useMemo(
     () =>
-      typeof window === "undefined"
-        ? ""
-        : buildProfileShareUrl(
-            { id: settings.account.id, fullName: settings.account.fullName },
-            window.location.href,
-          ),
+      buildProfileShareUrl(
+        { id: settings.account.id, fullName: settings.account.fullName },
+        getPublicShareBaseUrl(),
+      ),
     [settings.account.id, settings.account.fullName],
   );
 
@@ -3035,6 +3407,11 @@ export default function App({
               onForgotPassword={() => setAccessPage("forgot")}
               onSupport={() => setAccessPage("support")}
             />
+          )}
+          {exitHint && (
+            <div className="app-exit-toast" role="status">
+              Press back again to exit
+            </div>
           )}
         </div>
         <div className="desktop-note">
@@ -3256,13 +3633,20 @@ export default function App({
       <div className="app-stage app-stage--signed">
         <div className="phone-shell">
           {content}
-          {overlay === "none" && !(screen === "feed" && feedCreationOpen) && (
-            <BottomNav
-              screen={screen}
-              setScreen={setScreen}
-              t={t}
-              inboxUnread={inboxUnread}
-            />
+          {overlay === "none" &&
+            !keyboardOpen &&
+            !(screen === "feed" && feedCreationOpen) && (
+              <BottomNav
+                screen={screen}
+                setScreen={setScreen}
+                t={t}
+                inboxUnread={inboxUnread}
+              />
+            )}
+          {exitHint && (
+            <div className="app-exit-toast" role="status">
+              Press back again to exit
+            </div>
           )}
         </div>
         <div className="desktop-note">

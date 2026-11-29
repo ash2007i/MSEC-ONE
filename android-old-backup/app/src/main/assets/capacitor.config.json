@@ -1,0 +1,8 @@
+{
+	"appId": "com.msgi.one",
+	"appName": "MSGI One",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https"
+	}
+}

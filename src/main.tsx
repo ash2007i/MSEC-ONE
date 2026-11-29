@@ -8,6 +8,7 @@ import "./dark.css";
 import "./ui/headers.css";
 import "./ui/motion.css";
 import "./ui/map-pins.css";
+import "./ui/mobile-fixes.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

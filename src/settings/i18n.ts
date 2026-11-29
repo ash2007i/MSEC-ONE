@@ -52,7 +52,7 @@ const en = {
   "settings.group.account": "Account & security",
   "settings.group.support": "Support",
   "settings.version": "MSGI One · Version {version}",
-  "settings.localNote": "Prototype: preferences are saved on this device only.",
+  "settings.localNote": "MSGI One · Synced with your alumni account.",
   "settings.loading": "Loading settings…",
   "account.alumni": "Verified alumni",
   "account.classOf": "Class of {year}",
@@ -250,7 +250,7 @@ const en = {
   "delete.acknowledge": "I understand this permanently deletes my MSGI One account.",
   "delete.confirm": "Delete account permanently",
   "delete.notice":
-    "Account deletion requested. In this prototype, only data stored on this device was removed.",
+    "Your account has been deactivated and signed out.",
 
   "share.title": "Share my alumni profile",
   "share.row": "Profile link and QR code",

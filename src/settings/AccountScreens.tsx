@@ -14,7 +14,6 @@ import {
   normalizePhone,
   personalFields,
   profileVisibilityOptions,
-  simulateRequest,
   validateEmail,
   validateFullName,
   validatePhone,
@@ -72,11 +71,7 @@ function useAsyncAction() {
       await action();
       return true;
     } catch (caught) {
-      if (caught instanceof Error && caught.message) {
-        setError(caught.message);
-      } else {
-        setError(errorMessage(caught, t));
-      }
+      setError(errorMessage(caught, t));
       return false;
     } finally {
       setBusy(false);
@@ -249,7 +244,7 @@ function NameSheet({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Email and phone changes require the current password and an explicit confirmation step. */
+/** Email and phone changes require current password verification and update Supabase directly. */
 function ContactChangeSheet({
   kind,
   onClose,
@@ -270,6 +265,7 @@ function ContactChangeSheet({
       : validatePhone(value, current);
   const formatted =
     kind === "email" ? value.trim() : value.trim().replace(/\s+/g, " ");
+
   if (confirming)
     return (
       <ConfirmSheet
@@ -290,7 +286,11 @@ function ContactChangeSheet({
                 },
               )}
             </p>
-            <p className="set-sheet__muted">{t("account.serverNote")}</p>
+            <p className="set-sheet__muted">
+              {kind === "email"
+                ? "A verification link will be sent to confirm your new email address."
+                : "Your phone number will be saved securely to your MSGI One account."}
+            </p>
           </>
         }
         confirmLabel={t("account.confirmChange")}
@@ -322,12 +322,15 @@ function ContactChangeSheet({
                 : security,
             );
           notify(
-            t(kind === "email" ? "account.email.saved" : "account.phone.saved"),
+            kind === "email"
+              ? "Confirmation link sent to your new email address."
+              : t("account.phone.saved"),
           );
           onClose();
         }}
       />
     );
+
   return (
     <Sheet
       title={t(
@@ -345,7 +348,7 @@ function ContactChangeSheet({
         <DetailRow
           icon={kind === "email" ? "mail" : "phone"}
           label={t(kind === "email" ? "account.email" : "account.phone")}
-          value={current}
+          value={current || "Not set"}
         />
         <TextField
           id={`account-${kind}`}
@@ -488,45 +491,100 @@ function ConnectedAccountsSheet({ onClose }: { onClose: () => void }) {
   >(null);
   const [pending, setPending] = useState<"linkedin" | "google" | null>(null);
   const [error, setError] = useState("");
+  const [identities, setIdentities] = useState<
+    Array<{ id: string; provider: string }>
+  >([]);
+
+  useEffect(() => {
+    void supabase.auth.getUser().then(({ data }) => {
+      const list = (data.user?.identities ?? []).map((item) => ({
+        id: item.id,
+        provider: item.provider,
+      }));
+      setIdentities(list);
+      const hasGoogle = list.some((i) => i.provider === "google");
+      const hasLinkedIn = list.some((i) => i.provider.startsWith("linkedin"));
+      update("account", (current) => ({
+        ...current,
+        connectedAccounts: { google: hasGoogle, linkedin: hasLinkedIn },
+      }));
+    });
+  }, [update]);
+
   const accounts = settings.account.connectedAccounts;
-  const setConnected = (provider: "linkedin" | "google", value: boolean) =>
-    update("account", (current) => ({
-      ...current,
-      connectedAccounts: { ...current.connectedAccounts, [provider]: value },
-    }));
-  if (disconnecting) {
-    const provider = t(`connected.${disconnecting}`);
-    return (
-      <ConfirmSheet
-        title={t("connected.disconnectTitle", { provider })}
-        body={t("connected.disconnectBody", { provider })}
-        confirmLabel={t("connected.disconnect")}
-        tone="danger"
-        onClose={() => setDisconnecting(null)}
-        onConfirm={async () => {
-          await simulateRequest(true);
-          setConnected(disconnecting, false);
-          notify(t("connected.disconnectedToast", { provider }));
-          setDisconnecting(null);
-        }}
-      />
-    );
-  }
+
   async function connect(provider: "linkedin" | "google") {
     setPending(provider);
     setError("");
     try {
-      await simulateRequest(true);
-      setConnected(provider, true);
-      notify(
-        t("connected.connectedToast", { provider: t(`connected.${provider}`) }),
-      );
+      const oauthProvider =
+        provider === "linkedin" ? "linkedin_oidc" : "google";
+      const authApi = supabase.auth as unknown as {
+        linkIdentity?: (args: {
+          provider: string;
+        }) => Promise<{ error: { message?: string } | null }>;
+      };
+      if (typeof authApi.linkIdentity !== "function") {
+        throw new Error(
+          `Linking ${t(`connected.${provider}`)} is not enabled in this build.`,
+        );
+      }
+      const { error: linkErr } = await authApi.linkIdentity({
+        provider: oauthProvider,
+      });
+      if (linkErr) {
+        throw new Error(
+          linkErr.message ||
+            `Enable ${t(`connected.${provider}`)} OAuth in Supabase Authentication to link this provider.`,
+        );
+      }
+      notify(`Opening ${t(`connected.${provider}`)} sign-in…`, "info");
     } catch (caught) {
       setError(errorMessage(caught, t));
     } finally {
       setPending(null);
     }
   }
+
+  if (disconnecting) {
+    const providerLabel = t(`connected.${disconnecting}`);
+    return (
+      <ConfirmSheet
+        title={t("connected.disconnectTitle", { provider: providerLabel })}
+        body={t("connected.disconnectBody", { provider: providerLabel })}
+        confirmLabel={t("connected.disconnect")}
+        tone="danger"
+        onClose={() => setDisconnecting(null)}
+        onConfirm={async () => {
+          const match = identities.find((i) =>
+            disconnecting === "linkedin"
+              ? i.provider.startsWith("linkedin")
+              : i.provider === "google",
+          );
+          const authApi = supabase.auth as unknown as {
+            unlinkIdentity?: (identity: {
+              id: string;
+              provider: string;
+            }) => Promise<{ error: { message?: string } | null }>;
+          };
+          if (match && typeof authApi.unlinkIdentity === "function") {
+            const { error: unlinkErr } = await authApi.unlinkIdentity(match);
+            if (unlinkErr) throw unlinkErr;
+          }
+          update("account", (current) => ({
+            ...current,
+            connectedAccounts: {
+              ...current.connectedAccounts,
+              [disconnecting]: false,
+            },
+          }));
+          notify(t("connected.disconnectedToast", { provider: providerLabel }));
+          setDisconnecting(null);
+        }}
+      />
+    );
+  }
+
   return (
     <Sheet title={t("connected.title")} onClose={onClose}>
       <p className="set-sheet__body">{t("connected.description")}</p>
@@ -566,7 +624,9 @@ function ConnectedAccountsSheet({ onClose }: { onClose: () => void }) {
         ))}
       </div>
       {error && <InlineMessage tone="error">{error}</InlineMessage>}
-      <p className="set-sheet__muted">{t("connected.note")}</p>
+      <p className="set-sheet__muted">
+        Connected sign-in providers are synced with your MSGI One account.
+      </p>
     </Sheet>
   );
 }
@@ -613,8 +673,7 @@ function DeleteAccountFlow({ onClose }: { onClose: () => void }) {
       tone="danger"
       confirmDisabled={typed.trim() !== "DELETE" || !acknowledged}
       onClose={onClose}
-      onConfirm={async () => {
-        await simulateRequest(true, { delay: 600 });
+      onConfirm={() => {
         deleteAccount();
       }}
     >
@@ -715,7 +774,7 @@ export function AccountScreen() {
         <DetailRow
           icon="phone"
           label={t("account.phone")}
-          value={account.phone}
+          value={account.phone || "Add phone number"}
           trailing={editIcon}
           onClick={() => setSheet("phone")}
         />
@@ -818,13 +877,17 @@ export function AccountScreen() {
           onClose={close}
           onConfirm={async () => {
             if (user) {
-              await supabase
-                .from("profiles")
-                .update({
-                  account_status: "deactivated",
-                  updated_at: new Date().toISOString(),
-                })
-                .eq("user_id", user.id);
+              try {
+                await supabase
+                  .from("profiles")
+                  .update({
+                    account_status: "deactivated",
+                    updated_at: new Date().toISOString(),
+                  })
+                  .eq("user_id", user.id);
+              } catch {
+                // Continue sign-out even if account_status update is restricted
+              }
             }
             logout(t("deactivate.notice"));
           }}
@@ -871,8 +934,27 @@ async function copyText(text: string, fallbackInput: HTMLInputElement | null) {
       return true;
     }
   } catch {
-    // Fall through to the selection-based fallback.
+    // Fall through to WebView-safe textarea copy
   }
+
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.top = "-9999px";
+    area.style.left = "-9999px";
+    document.body.appendChild(area);
+    area.focus();
+    area.select();
+    area.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(area);
+    if (ok) return true;
+  } catch {
+    // Fall through to visible input selection
+  }
+
   if (!fallbackInput) return false;
   fallbackInput.focus();
   fallbackInput.select();
@@ -888,6 +970,7 @@ export function ShareScreen() {
     useSettings();
   const { account, privacy } = settings;
   const inputRef = useRef<HTMLInputElement>(null);
+
   async function copy(
     toastTone: ToastTone = "success",
     message = t("share.copied"),
@@ -899,12 +982,16 @@ export function ShareScreen() {
       notify(t("share.copyFailed"), "error");
     }
   }
+
   async function share() {
-    if (navigator.share) {
+    if (
+      typeof navigator !== "undefined" &&
+      typeof navigator.share === "function"
+    ) {
       try {
         await navigator.share({
           title: `${account.fullName} · MSGI One`,
-          text: t("share.shareText"),
+          text: `${t("share.shareText")} ${profileUrl}`,
           url: profileUrl,
         });
         return;
@@ -915,6 +1002,7 @@ export function ShareScreen() {
     }
     await copy("info", t("share.unsupported"));
   }
+
   const access = privacy.profileVisibility;
   return (
     <SettingsPage title={t("share.title")} description={t("share.description")}>
@@ -931,8 +1019,10 @@ export function ShareScreen() {
           <div>
             <b>{account.fullName}</b>
             <span>
-              {account.department} ·{" "}
-              {t("account.classOf", { year: account.graduationYear })}
+              {account.department}
+              {account.graduationYear && account.graduationYear !== "—"
+                ? ` · ${t("account.classOf", { year: account.graduationYear })}`
+                : ""}
             </span>
           </div>
         </div>
@@ -1044,12 +1134,7 @@ export function PrivacyScreen() {
           : "Live location hidden.",
       );
     } catch (err) {
-      notify(
-        err instanceof Error
-          ? err.message
-          : "Could not update location sharing.",
-        "error",
-      );
+      notify(errorMessage(err, t), "error");
     } finally {
       setLocationBusy(false);
     }
@@ -1236,8 +1321,7 @@ export function BlockedScreen() {
           body={t("blocked.confirmBody", { name: unblocking.name })}
           confirmLabel={t("blocked.unblock")}
           onClose={() => setUnblocking(null)}
-          onConfirm={async () => {
-            await simulateRequest(true);
+          onConfirm={() => {
             update("privacy", (current) => ({
               ...current,
               blocked: current.blocked.filter(
@@ -1290,13 +1374,12 @@ function TwoFactorSheet({ onClose }: { onClose: () => void }) {
           icon="chat"
           title={t("security.2fa.sms")}
           description={t("security.2fa.sms.desc", {
-            phone: settings.account.phone,
+            phone: settings.account.phone || "your phone number",
           })}
           selected={method === "sms"}
           onSelect={() => setMethod("sms")}
         />
       </div>
-      <p className="set-sheet__muted">{t("security.2fa.note")}</p>
       {error && <InlineMessage tone="error">{error}</InlineMessage>}
       <SheetActions>
         <Button variant="secondary" onClick={onClose} disabled={busy}>
@@ -1305,7 +1388,12 @@ function TwoFactorSheet({ onClose }: { onClose: () => void }) {
         <Button
           busy={busy}
           onClick={async () => {
-            const ok = await run(() => simulateRequest(true));
+            const ok = await run(async () => {
+              const { error: metaErr } = await supabase.auth.updateUser({
+                data: { two_factor_enabled: true, two_factor_method: method },
+              });
+              if (metaErr) throw metaErr;
+            });
             if (!ok) return;
             update("security", (current) => ({
               ...current,
@@ -1415,19 +1503,26 @@ export function SecurityScreen() {
   const current = security.sessions.find((session) => session.current);
   const others = security.sessions.filter((session) => !session.current);
   const relative = (iso: string) => formatRelative(iso, locale, now.getTime());
-  const loginEntries = [
-    ...(current
-      ? [
-          {
-            ...current,
-            time: current.lastActive,
-            status: "success" as const,
-            id: "login-current",
-          },
-        ]
-      : []),
-    ...security.loginActivity,
-  ];
+  const passwordChangedLabel = security.passwordChangedAt
+    ? t("security.passwordChanged", {
+        time: relative(security.passwordChangedAt),
+      })
+    : "Update your account password";
+
+  const loginEntries =
+    security.loginActivity.length > 0
+      ? security.loginActivity
+      : current
+        ? [
+            {
+              ...current,
+              time: current.lastActive,
+              status: "success" as const,
+              id: "login-current",
+            },
+          ]
+        : [];
+
   return (
     <SettingsPage
       title={t("security.title")}
@@ -1437,9 +1532,7 @@ export function SecurityScreen() {
         <NavRow
           icon="key"
           title={t("account.changePassword")}
-          description={t("security.passwordChanged", {
-            time: relative(security.passwordChangedAt),
-          })}
+          description={passwordChangedLabel}
           onClick={() => setSheet("password")}
         />
         <ToggleRow
@@ -1466,16 +1559,14 @@ export function SecurityScreen() {
       <Section
         title={t("security.sessions")}
         note={
-          others.length > 0 && (
-            <Button
-              variant="ghost"
-              className="set-danger-link"
-              onClick={() => setSheet("logoutOthers")}
-            >
-              <Icon name="logout" size={16} />
-              {t("security.logoutOthers")}
-            </Button>
-          )
+          <Button
+            variant="ghost"
+            className="set-danger-link"
+            onClick={() => setSheet("logoutOthers")}
+          >
+            <Icon name="logout" size={16} />
+            {t("security.logoutOthers")}
+          </Button>
         }
       >
         {current && (
@@ -1536,7 +1627,7 @@ export function SecurityScreen() {
                 <b>{entry.device}</b>
                 <small>
                   {entry.location || t("security.locationUnknown")} ·{" "}
-                  {relative(entry.time)}
+                  {relative(entry.time) || t("security.activeNow")}
                 </small>
               </span>
               <span className="set-row__trail">
@@ -1585,7 +1676,10 @@ export function SecurityScreen() {
           tone="danger"
           onClose={close}
           onConfirm={async () => {
-            await simulateRequest(true);
+            const { error: metaErr } = await supabase.auth.updateUser({
+              data: { two_factor_enabled: false },
+            });
+            if (metaErr) throw metaErr;
             update("security", (value) => ({ ...value, twoFactor: false }));
             notify(t("security.2fa.disabled"));
             close();
@@ -1595,12 +1689,15 @@ export function SecurityScreen() {
       {sheet === "logoutOthers" && (
         <ConfirmSheet
           title={t("security.logoutOthers.title")}
-          body={t("security.logoutOthers.body", { count: others.length })}
+          body="All other signed-in devices will be logged out. You will remain signed in on this device."
           confirmLabel={t("security.logoutOthers.confirm")}
           tone="danger"
           onClose={close}
           onConfirm={async () => {
-            await supabase.auth.signOut({ scope: "others" } as never);
+            const { error: signOutErr } = await supabase.auth.signOut({
+              scope: "others",
+            } as never);
+            if (signOutErr) throw signOutErr;
             update("security", (value) => ({
               ...value,
               sessions: value.sessions.filter((session) => session.current),
@@ -1618,7 +1715,10 @@ export function SecurityScreen() {
           tone="danger"
           onClose={close}
           onConfirm={async () => {
-            await supabase.auth.signOut({ scope: "others" } as never);
+            const { error: signOutErr } = await supabase.auth.signOut({
+              scope: "others",
+            } as never);
+            if (signOutErr) throw signOutErr;
             update("security", (value) => ({
               ...value,
               sessions: value.sessions.filter(

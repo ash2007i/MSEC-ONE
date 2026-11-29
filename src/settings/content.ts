@@ -107,7 +107,7 @@ export const policySections = [
   {
     id: "terms",
     title: "Terms and conditions",
-    updated: "2025-03-01",
+    updated: "2026-11-01",
     body: [
       "MSGI One is available to verified alumni, students and staff of Meenakshi Sundararajan Group of Institutions.",
       "You are responsible for the accuracy of your profile and for activity on your account.",
@@ -146,8 +146,8 @@ export const policySections = [
 ] as const;
 
 export const acknowledgements = [
-  "Photography from Unsplash contributors",
-  "Built with React and Vite",
-  "Emoji data from Emoji Mart",
-  "QR codes generated with qrcode-generator by Kazuhiko Arase (MIT)",
+  "Built with React, Vite and Capacitor",
+  "Authentication & realtime backend powered by Supabase",
+  "Interactive alumni maps powered by OpenStreetMap & Leaflet",
+  "QR codes generated with qrcode-generator (MIT)",
 ];

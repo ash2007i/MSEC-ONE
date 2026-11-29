@@ -1,0 +1,643 @@
+/* Prevent horizontal page drift (fixes Inbox left-side cutoff) */
+html,
+body,
+#root,
+.app-stage,
+.phone-shell,
+.screen {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.msg-inbox,
+.msg-inbox-content,
+.msg-conversations,
+.msg-conversation,
+.msg-conversation-copy,
+.msg-active-panel {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.msg-conversation {
+  width: 100%;
+  overflow: hidden;
+}
+
+.msg-conversation-top {
+  min-width: 0;
+  gap: 8px;
+}
+
+.msg-conversation-top strong,
+.msg-contact-company,
+.msg-conversation-preview {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Center letter initials inside circular avatars */
+.avatar,
+.avatar-fallback,
+.msg-avatar {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  line-height: 1 !important;
+  text-align: center !important;
+  overflow: hidden;
+}
+
+.avatar > span,
+.avatar-fallback > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  line-height: 1;
+}
+
+.avatar img,
+.msg-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Keep bottom nav pinned to the bottom on mobile without altering its design */
+@media (max-width: 900px) {
+  .phone-shell {
+    min-height: 100dvh;
+  }
+
+  .bottom-nav {
+    position: fixed !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    bottom: max(10px, env(safe-area-inset-bottom, 0px)) !important;
+    width: min(calc(100vw - 20px), 410px) !important;
+    z-index: 60 !important;
+  }
+
+  /* Ensure scrolled lists clear the pinned bottom nav */
+  .content,
+  .msg-inbox-content {
+    padding-bottom: calc(116px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+}
+
+/* Map search results dropdown */
+.map-search-wrap {
+  position: relative;
+}
+
+.map-search-results {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  border-radius: 16px;
+  background: rgba(15, 31, 56, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+[data-theme="light"] .map-search-results {
+  background: rgba(255, 255, 255, 0.98);
+  border-color: rgba(11, 31, 69, 0.14);
+  color: #0b1f45;
+}
+
+.map-search-results button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+
+.map-search-results button:last-child {
+  border-bottom: 0;
+}
+
+.map-search-results small {
+  display: block;
+  opacity: 0.72;
+  font-size: 0.74rem;
+}
+
+/* Feed minimized cards (clamped text + small thumbnail strip) */
+.feed-post__clickable {
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.feed-post__text--clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.feed-post__thumbs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.feed-post__thumb {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  flex: 0 0 76px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.25);
+}
+
+.feed-post__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.feed-post__thumb-more {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(11, 31, 69, 0.65);
+  color: #ffffff;
+  font-size: 0.9rem;
+}
+
+.feed-post__readmore {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #d8bc83;
+  opacity: 0.95;
+}
+
+/* Opened Full Post Detail View */
+.feed-detail-content {
+  padding-top: 12px;
+}
+
+.feed-post--expanded .feed-post__text--full {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.55;
+  margin: 10px 0 12px;
+}
+
+.feed-detail-gallery {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.feed-detail-image {
+  width: 100%;
+  max-height: 68vh;
+  object-fit: contain;
+  border-radius: 14px;
+  background: rgba(11, 31, 69, 0.25);
+  display: block;
+}
+
+.feed-detail-comments {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.feed-detail-comment {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.88rem;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.1);
+}
+
+/* Android double-back exit hint */
+.app-exit-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 90;
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: rgba(11, 31, 69, 0.94);
+  color: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 600;
+  border: 1px solid rgba(216, 188, 131, 0.45);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
+  pointer-events: none;
+}
+
+/* ============================================================================
+   Full-Bleed Alumni Map & Clean Floating Bottom Nav (No Dark Blue Bottom Box)
+   ============================================================================ */
+
+@media (max-width: 900px) {
+  .app-stage,
+  .phone-shell {
+    position: relative !important;
+    min-height: 100dvh !important;
+    padding-bottom: 0 !important;
+  }
+
+  .map-screen {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+    background: transparent !important;
+  }
+}
+
+.map-screen {
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+
+.map-screen .map-canvas {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  overflow: hidden !important;
+}
+
+.msgi-map-host {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  touch-action: none;
+}
+
+/* Header + Searchbar anchored cleanly at top (never pushed to middle or bottom) */
+.msgi-map-top-stack {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.msgi-map-top-stack > * {
+  pointer-events: auto;
+}
+
+.map-screen .map-header {
+  position: relative !important;
+  inset: auto !important;
+  flex-shrink: 0;
+}
+
+.map-screen .map-search.map-search-wrap {
+  position: relative !important;
+  top: auto !important;
+  left: auto !important;
+  right: auto !important;
+  bottom: auto !important;
+  width: auto !important;
+  margin: 10px 14px 0 !important;
+  padding: 0 8px 0 12px !important;
+  min-height: 46px;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  box-sizing: border-box !important;
+  overflow: visible !important;
+  z-index: 25 !important;
+}
+
+.map-screen .map-search.map-search-wrap input {
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  padding: 10px 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  outline: none !important;
+}
+
+.map-screen .map-search__clear {
+  flex: 0 0 auto !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+}
+
+.map-screen .map-search__go {
+  flex: 0 0 auto !important;
+  padding: 6px 12px !important;
+  border-radius: 10px !important;
+  background: rgba(216, 188, 131, 0.22) !important;
+  color: #f8fafc !important;
+  font-weight: 700 !important;
+  font-size: 0.8rem !important;
+  white-space: nowrap !important;
+}
+
+/* Stack +, -, and compass neatly at bottom-right above privacy bar & bottom nav */
+.map-screen .msgi-map-controls {
+  position: absolute !important;
+  right: 14px !important;
+  left: auto !important;
+  top: auto !important;
+  bottom: calc(146px + env(safe-area-inset-bottom, 0px)) !important;
+  z-index: 15 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  gap: 8px !important;
+  transition: bottom 220ms ease, opacity 180ms ease;
+}
+
+.map-screen .msgi-map-controls--raised {
+  bottom: calc(272px + env(safe-area-inset-bottom, 0px)) !important;
+}
+
+.map-screen .msgi-map-controls .icon-button,
+.map-screen .msgi-map-controls .locate-button {
+  position: static !important;
+  inset: auto !important;
+  margin: 0 !important;
+  width: 42px !important;
+  height: 42px !important;
+  border-radius: 50% !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  font-weight: 700;
+  font-size: 1.1rem;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+/* Privacy status pill tucked right above the floating bottom nav */
+.map-screen .privacy-note {
+  position: absolute !important;
+  left: 14px !important;
+  right: 14px !important;
+  top: auto !important;
+  bottom: calc(94px + env(safe-area-inset-bottom, 0px)) !important;
+  margin: 0 !important;
+  z-index: 14 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: bottom 220ms ease, opacity 180ms ease;
+}
+
+.map-screen .privacy-note--raised {
+  bottom: calc(220px + env(safe-area-inset-bottom, 0px)) !important;
+}
+
+.map-screen .privacy-note span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Hide bottom floating map pills while typing so nothing crowds the keyboard */
+.map-screen--typing .msgi-map-controls,
+.map-screen--typing .privacy-note {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* ============================================================================
+   Lift Alumni Pin Card Above Floating Bottom Nav & Fix Search "Go" Padding
+   ============================================================================ */
+
+.map-screen .map-preview.map-preview--slide {
+  position: absolute !important;
+  left: 14px !important;
+  right: 14px !important;
+  bottom: calc(98px + env(safe-area-inset-bottom, 0px)) !important;
+  margin: 0 !important;
+  z-index: 25 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transform: translateY(20px) !important;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease !important;
+}
+
+.map-screen .map-preview.map-preview--slide.is-open {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  transform: translateY(0) !important;
+}
+
+/* Hide the "1 active pin" bar while a pin card is open to avoid crowding */
+.map-screen .privacy-note--raised {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Keep +, -, and compass above the lifted pin card */
+.map-screen .msgi-map-controls--raised {
+  bottom: calc(304px + env(safe-area-inset-bottom, 0px)) !important;
+}
+
+/* Prevent "Go" button from touching the rounded edge of the search pill */
+.map-screen .map-search.map-search-wrap {
+  padding: 0 10px 0 12px !important;
+  overflow: visible !important;
+}
+
+.map-screen .map-search__go {
+  padding: 6px 10px !important;
+  margin-right: 2px !important;
+  flex-shrink: 0 !important;
+}
+
+/* Center letter initials inside Share Profile & Settings avatars too */
+.set-share-avatar,
+.set-avatar,
+.avatar-badge {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  line-height: 1 !important;
+}
+
+/* Interactive Avatar Pan & Zoom Cropper Modal */
+.avatar-cropper-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(6, 15, 34, 0.82);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.avatar-cropper-card {
+  width: min(100%, 340px);
+  border-radius: 22px;
+  padding: 18px;
+  background: #13294b;
+  border: 1px solid rgba(216, 188, 131, 0.35);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.45);
+}
+
+.avatar-cropper-head {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.avatar-cropper-head h3 {
+  margin: 2px 0 0;
+  font-size: 1.02rem;
+}
+
+.avatar-cropper-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  cursor: pointer;
+}
+
+.avatar-cropper-stage {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+  background: #08152e;
+  touch-action: none;
+  cursor: grab;
+}
+
+.avatar-cropper-stage:active {
+  cursor: grabbing;
+}
+
+.avatar-cropper-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 999px rgba(6, 15, 34, 0.56);
+  border: 2px solid #d8bc83;
+  pointer-events: none;
+}
+
+.avatar-cropper-zoom {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.avatar-cropper-zoom button {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-size: 1.1rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.avatar-cropper-zoom input[type="range"] {
+  flex: 1;
+  accent-color: #d8bc83;
+}
+
+.avatar-cropper-actions {
+  width: 100%;
+  display: flex;
+  gap: 10px;
+}
+
+.avatar-cropper-btn {
+  flex: 1;
+  padding: 11px 14px;
+  border-radius: 12px;
+  font-weight: 700;
+  font-size: 0.9rem;
+  border: 0;
+  cursor: pointer;
+}
+
+.avatar-cropper-btn--ghost {
+  background: rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+}
+
+.avatar-cropper-btn--primary {
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  color: #ffffff;
+}
+
+.avatar-cropper-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

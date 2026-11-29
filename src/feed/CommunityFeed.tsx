@@ -11,6 +11,7 @@ import {
   Avatar,
   Icon,
   MainHeader,
+  TopBar,
   type AvatarPerson,
   type IconName,
 } from "../ui/chrome";
@@ -60,15 +61,228 @@ function formatRelativeTime(iso: string): string {
   });
 }
 
+function parsePostImages(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (item): item is string =>
+            typeof item === "string" && item.trim().length > 0,
+        );
+      }
+    } catch {
+      // Fall through to single URL
+    }
+  }
+  return [trimmed];
+}
+
+function serializePostImages(urls: string[]): string | null {
+  if (urls.length === 0) return null;
+  if (urls.length === 1) return urls[0];
+  return JSON.stringify(urls);
+}
+
+type RawImageSource = File | Blob | string;
+
+const SKIP_KEYS = new Set([
+  "avatar",
+  "avatar_url",
+  "avatarUrl",
+  "profile",
+  "author",
+  "members",
+  "collaborators",
+]);
+
+function collectImageSources(
+  node: unknown,
+  out: RawImageSource[],
+  seenObjects: WeakSet<object>,
+  seenStrings: Set<string>,
+  depth = 0,
+): void {
+  if (!node || depth > 5) return;
+
+  if (typeof File !== "undefined" && node instanceof File) {
+    if (!node.type || node.type.startsWith("image/")) {
+      out.push(node);
+    }
+    return;
+  }
+
+  if (typeof Blob !== "undefined" && node instanceof Blob) {
+    if (!node.type || node.type.startsWith("image/")) {
+      out.push(node);
+    }
+    return;
+  }
+
+  if (typeof node === "string") {
+    const s = node.trim();
+    if (
+      (s.startsWith("blob:") || s.startsWith("data:image/")) &&
+      !seenStrings.has(s)
+    ) {
+      seenStrings.add(s);
+      out.push(s);
+    }
+    return;
+  }
+
+  if (typeof node !== "object") return;
+  if (seenObjects.has(node)) return;
+  seenObjects.add(node);
+
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectImageSources(item, out, seenObjects, seenStrings, depth + 1);
+    }
+    return;
+  }
+
+  const record = node as Record<string, unknown>;
+  // Skip non-image attachment items (videos/documents)
+  const itemKind = String(record.kind ?? record.type ?? "").toLowerCase();
+  if (
+    itemKind &&
+    (itemKind === "video" ||
+      itemKind === "document" ||
+      itemKind === "file" ||
+      itemKind.startsWith("video/") ||
+      itemKind.startsWith("application/"))
+  ) {
+    return;
+  }
+
+  // Prefer File/Blob property directly if present on an attachment object
+  const directFile = record.file ?? record.blob;
+  if (
+    (typeof File !== "undefined" && directFile instanceof File) ||
+    (typeof Blob !== "undefined" && directFile instanceof Blob)
+  ) {
+    collectImageSources(directFile, out, seenObjects, seenStrings, depth + 1);
+    return;
+  }
+
+  for (const [key, value] of Object.entries(record)) {
+    if (SKIP_KEYS.has(key)) continue;
+    collectImageSources(value, out, seenObjects, seenStrings, depth + 1);
+  }
+}
+
+async function toCompressedImageBlob(source: RawImageSource): Promise<Blob> {
+  let blob: Blob;
+  if (typeof source === "string") {
+    const res = await fetch(source);
+    blob = await res.blob();
+  } else {
+    blob = source;
+  }
+
+  if (blob.type && !blob.type.startsWith("image/")) {
+    throw new Error("Unsupported non-image attachment.");
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    return await new Promise<Blob>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1440;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(blob);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (compressed) => resolve(compressed ?? blob),
+          "image/jpeg",
+          0.84,
+        );
+      };
+      img.onerror = () => resolve(blob);
+      img.src = objectUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function uploadFeedAttachments(
+  preview: FeedPreview,
+  draft: unknown,
+): Promise<string[]> {
+  const sources: RawImageSource[] = [];
+  const seenObjects = new WeakSet<object>();
+  const seenStrings = new Set<string>();
+
+  collectImageSources(preview, sources, seenObjects, seenStrings);
+  if (sources.length === 0) {
+    collectImageSources(draft, sources, seenObjects, seenStrings);
+  }
+
+  if (sources.length === 0) return [];
+
+  const user = await requireAuthenticatedUser();
+  const uploadedUrls: string[] = [];
+
+  for (let idx = 0; idx < Math.min(sources.length, 6); idx++) {
+    const src = sources[idx];
+    if (
+      typeof src === "string" &&
+      /^https?:\/\//i.test(src) &&
+      !src.startsWith("blob:")
+    ) {
+      uploadedUrls.push(src);
+      continue;
+    }
+
+    const blob = await toCompressedImageBlob(src);
+    const filePath = `${user.id}/post-${Date.now()}-${idx}.jpg`;
+    const { error: uploadErr } = await supabase.storage
+      .from("post-media")
+      .upload(filePath, blob, {
+        upsert: false,
+        contentType: blob.type || "image/jpeg",
+      });
+    if (uploadErr) {
+      throw new Error(
+        `Photo upload failed (${uploadErr.message}). Make sure the post-media bucket SQL has been run.`,
+      );
+    }
+
+    const { data: urlData } = supabase.storage
+      .from("post-media")
+      .getPublicUrl(filePath);
+    if (urlData.publicUrl) {
+      uploadedUrls.push(urlData.publicUrl);
+    }
+  }
+
+  return uploadedUrls;
+}
+
 function LiveFeedPostCard({
   post,
   currentUserId,
+  onOpenPost,
   onToggleLike,
   onDeletePost,
   onCommentCountDelta,
 }: {
   post: BackendFeedPost;
   currentUserId: string | null;
+  onOpenPost: (postId: string) => void;
   onToggleLike: (postId: string) => Promise<void>;
   onDeletePost: (postId: string) => Promise<void>;
   onCommentCountDelta: (postId: string, delta: number) => void;
@@ -81,6 +295,10 @@ function LiveFeedPostCard({
   const [submittingComment, setSubmittingComment] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+
+  const images = parsePostImages(post.image_url);
+  const isLongText =
+    post.content.length > 140 || post.content.split("\n").length > 3;
 
   const authorPerson: AvatarPerson = {
     name: post.author?.full_name?.trim() || "MSGI Member",
@@ -180,7 +398,10 @@ function LiveFeedPostCard({
         {isOwner && (
           <button
             aria-label={`More options for ${authorPerson.name}`}
-            onClick={() => setMenuOpen((v) => !v)}
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpen((v) => !v);
+            }}
           >
             <Icon name="more" />
           </button>
@@ -197,7 +418,8 @@ function LiveFeedPostCard({
         >
           <button
             type="button"
-            onClick={() => {
+            onClick={(e) => {
+              e.stopPropagation();
               setMenuOpen(false);
               void onDeletePost(post.id);
             }}
@@ -214,16 +436,47 @@ function LiveFeedPostCard({
         </div>
       )}
 
-      <p className="feed-post__text" style={{ whiteSpace: "pre-wrap" }}>
-        {post.content}
-      </p>
-      {post.image_url && (
-        <img
-          className="feed-post__media"
-          src={post.image_url}
-          alt={`Attachment from ${authorPerson.name}`}
-        />
-      )}
+      <div
+        className="feed-post__clickable"
+        role="button"
+        tabIndex={0}
+        onClick={() => onOpenPost(post.id)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onOpenPost(post.id);
+          }
+        }}
+      >
+        <p className="feed-post__text feed-post__text--clamped">
+          {post.content}
+        </p>
+
+        {images.length > 0 && (
+          <div className="feed-post__thumbs">
+            {images.slice(0, 4).map((url, idx) => (
+              <span
+                className="feed-post__thumb"
+                key={`${post.id}-thumb-${idx}`}
+              >
+                <img
+                  src={url}
+                  alt={`Attachment ${idx + 1} from ${authorPerson.name}`}
+                />
+                {idx === 3 && images.length > 4 && (
+                  <b className="feed-post__thumb-more">+{images.length - 4}</b>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {(isLongText || images.length > 0) && (
+          <span className="feed-post__readmore">
+            {isLongText ? "Read full post" : "Open post"}
+          </span>
+        )}
+      </div>
 
       <div className="feed-post__actions">
         <button
@@ -355,6 +608,257 @@ function LiveFeedPostCard({
   );
 }
 
+function PostDetailView({
+  post,
+  currentUserId,
+  onBack,
+  onToggleLike,
+  onDeletePost,
+  onCommentCountDelta,
+}: {
+  post: BackendFeedPost;
+  currentUserId: string | null;
+  onBack: () => void;
+  onToggleLike: (postId: string) => Promise<void>;
+  onDeletePost: (postId: string) => Promise<void>;
+  onCommentCountDelta: (postId: string, delta: number) => void;
+}) {
+  const [comments, setComments] = useState<PostComment[]>([]);
+  const [loadingComments, setLoadingComments] = useState(true);
+  const [commentText, setCommentText] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [likeBusy, setLikeBusy] = useState(false);
+  const images = parsePostImages(post.image_url);
+  const isOwner = Boolean(currentUserId && post.author_id === currentUserId);
+
+  const authorPerson: AvatarPerson = {
+    name: post.author?.full_name?.trim() || "MSGI Member",
+    role: post.author?.headline || "Alumni",
+    image: post.author?.avatar_url || "",
+  };
+
+  useEffect(() => {
+    let active = true;
+    setLoadingComments(true);
+    void getPostComments(post.id)
+      .then((list) => {
+        if (active) setComments(list);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingComments(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [post.id]);
+
+  const handleAddComment = async () => {
+    const trimmed = commentText.trim();
+    if (!trimmed || submitting) return;
+    setSubmitting(true);
+    try {
+      const created = await addPostComment(post.id, trimmed);
+      setComments((prev) => [...prev, created]);
+      setCommentText("");
+      onCommentCountDelta(post.id, 1);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    await deletePostComment(commentId);
+    setComments((prev) => prev.filter((c) => c.id !== commentId));
+    onCommentCountDelta(post.id, -1);
+  };
+
+  const handleShare = () => {
+    const shareText = `${authorPerson.name}: ${post.content}`;
+    if (navigator.share) {
+      void navigator.share({ title: "MSGI One Post", text: shareText });
+    } else if (navigator.clipboard) {
+      void navigator.clipboard.writeText(shareText);
+    }
+  };
+
+  return (
+    <div className="screen feed-screen">
+      <TopBar
+        title="Post"
+        onBack={onBack}
+        action={
+          isOwner ? (
+            <button
+              type="button"
+              className="save-link"
+              style={{ color: "#f87171" }}
+              onClick={() => {
+                void onDeletePost(post.id).then(onBack);
+              }}
+            >
+              Delete
+            </button>
+          ) : undefined
+        }
+      />
+      <div className="content feed-detail-content">
+        <article className="feed-post feed-post--expanded">
+          <div className="feed-post__author">
+            <Avatar person={authorPerson} size="lg" />
+            <div>
+              <strong>
+                {authorPerson.name}
+                {post.author?.is_verified && (
+                  <span className="feed-verified" title="Verified alumni">
+                    <Icon name="check" size={9} />
+                  </span>
+                )}
+              </strong>
+              <small>
+                {post.author?.headline || "MSGI Member"}
+                {post.author?.company ? ` at ${post.author.company}` : ""}
+              </small>
+              <small>
+                {new Date(post.created_at).toLocaleString("en-IN", {
+                  day: "numeric",
+                  month: "short",
+                  hour: "numeric",
+                  minute: "2-digit",
+                })}
+                {post.category ? ` · ${post.category}` : ""}
+              </small>
+            </div>
+          </div>
+
+          <p className="feed-post__text feed-post__text--full">
+            {post.content}
+          </p>
+
+          {images.length > 0 && (
+            <div className="feed-detail-gallery">
+              {images.map((url, idx) => (
+                <a
+                  key={`${post.id}-full-${idx}`}
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <img
+                    className="feed-detail-image"
+                    src={url}
+                    alt={`Attachment ${idx + 1} from ${authorPerson.name}`}
+                  />
+                </a>
+              ))}
+            </div>
+          )}
+
+          <div className="feed-post__actions">
+            <button
+              className={post.liked_by_me ? "active" : ""}
+              disabled={likeBusy}
+              onClick={async () => {
+                if (likeBusy) return;
+                setLikeBusy(true);
+                try {
+                  await onToggleLike(post.id);
+                } finally {
+                  setLikeBusy(false);
+                }
+              }}
+            >
+              <Icon name="heart" size={17} />
+              <span>{post.like_count}</span>
+            </button>
+            <button className="active" type="button">
+              <Icon name="chat" size={17} />
+              <span>{comments.length}</span>
+            </button>
+            <button onClick={handleShare} type="button">
+              <Icon name="share" size={17} />
+              <span>Share</span>
+            </button>
+          </div>
+
+          <div className="feed-detail-comments">
+            <p className="eyebrow">COMMENTS</p>
+            {loadingComments ? (
+              <small style={{ opacity: 0.7 }}>Loading comments…</small>
+            ) : comments.length === 0 ? (
+              <small style={{ opacity: 0.7 }}>
+                No comments yet. Be the first to reply.
+              </small>
+            ) : (
+              comments.map((c) => (
+                <div className="feed-detail-comment" key={c.id}>
+                  <div>
+                    <strong>{c.author?.full_name || "MSGI Member"}</strong>{" "}
+                    <span style={{ opacity: 0.65, fontSize: "0.75rem" }}>
+                      · {formatRelativeTime(c.created_at)}
+                    </span>
+                    <div style={{ marginTop: "3px", whiteSpace: "pre-wrap" }}>
+                      {c.content}
+                    </div>
+                  </div>
+                  {currentUserId === c.author_id && (
+                    <button
+                      type="button"
+                      aria-label="Delete comment"
+                      onClick={() => void handleDeleteComment(c.id)}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        opacity: 0.7,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <Icon name="close" size={14} />
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+
+            <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
+              <input
+                type="text"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleAddComment();
+                  }
+                }}
+                placeholder="Write a comment…"
+                style={{
+                  flex: 1,
+                  padding: "10px 12px",
+                  borderRadius: "10px",
+                  border: "1px solid rgba(148, 163, 184, 0.35)",
+                  background: "transparent",
+                  color: "inherit",
+                  fontSize: "0.88rem",
+                }}
+              />
+              <button
+                type="button"
+                disabled={submitting || !commentText.trim()}
+                onClick={() => void handleAddComment()}
+                className="save-link"
+                style={{ padding: "8px 14px" }}
+              >
+                {submitting ? "…" : "Send"}
+              </button>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  );
+}
+
 export function CommunityFeed({
   profile,
   onProfile,
@@ -375,6 +879,7 @@ export function CommunityFeed({
   const [publishing, setPublishing] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [workflow, setWorkflow] = useState<CreationKind | null>(null);
+  const [openPostId, setOpenPostId] = useState<string | null>(null);
   const [postDraft, setPostDraft] = useState(emptyPost);
   const [eventDraft, setEventDraft] = useState(emptyEvent);
   const [initialAttachments, setInitialAttachments] = useState(false);
@@ -414,9 +919,9 @@ export function CommunityFeed({
   }, [loadFeed]);
 
   useEffect(() => {
-    onCreationChange?.(Boolean(workflow));
+    onCreationChange?.(Boolean(workflow || openPostId));
     return () => onCreationChange?.(false);
-  }, [workflow, onCreationChange]);
+  }, [workflow, openPostId, onCreationChange]);
 
   useEffect(() => {
     if (!createOpen) return;
@@ -433,10 +938,10 @@ export function CommunityFeed({
 
   useEffect(() => {
     if (!focusPostId || loading) return;
-    const post = document.getElementById(`network-post-${focusPostId}`);
-    post?.scrollIntoView({ block: "center" });
-    post?.focus({ preventScroll: true });
-  }, [focusPostId, loading]);
+    if (posts.some((p) => p.id === focusPostId)) {
+      setOpenPostId(focusPostId);
+    }
+  }, [focusPostId, loading, posts]);
 
   function openCreation(kind: CreationKind, attachments = false) {
     setInitialAttachments(attachments);
@@ -445,10 +950,19 @@ export function CommunityFeed({
   }
 
   const handlePublishFromCreation = async (preview: FeedPreview) => {
-    setWorkflow(null);
+    // Capture draft snapshot BEFORE closing FeedCreation so blob URLs stay valid during upload
+    const draftSnapshot = postDraft;
     setPublishing(true);
     setError(null);
     try {
+      const uploadedImageUrls = await uploadFeedAttachments(
+        preview,
+        draftSnapshot,
+      );
+      const imageUrl = serializePostImages(uploadedImageUrls);
+
+      setWorkflow(null);
+
       if (preview.kind === "event" && preview.event) {
         const ev = preview.event;
         const authUser = await requireAuthenticatedUser();
@@ -474,9 +988,11 @@ export function CommunityFeed({
 
         await createPost({
           content: `New Event: ${ev.name.trim()}\n${ev.type} · ${ev.format}\n${ev.startDate} at ${ev.startTime}${ev.description.trim() ? `\n\n${ev.description.trim()}` : ""}`,
+          imageUrl,
           category: "Events",
           status: "published",
         });
+        setEventDraft(emptyEvent);
       } else {
         const extraLines: string[] = [];
         if (preview.collaborators.length > 0) {
@@ -490,13 +1006,16 @@ export function CommunityFeed({
           .join("\n\n");
 
         await createPost({
-          content: bodyText || "Shared an update",
+          content: bodyText || "Shared a photo",
+          imageUrl,
           category: preview.audience === "MSGI alumni" ? "Alumni" : "General",
           status: "published",
         });
+        setPostDraft(emptyPost);
       }
       await loadFeed();
     } catch (err) {
+      setWorkflow(null);
       setError(
         err instanceof Error
           ? err.message
@@ -553,6 +1072,10 @@ export function CommunityFeed({
       ? posts.filter((p) => p.author?.is_verified || p.author_id === user?.id)
       : posts;
 
+  const activePost = openPostId
+    ? (posts.find((p) => p.id === openPostId) ?? null)
+    : null;
+
   if (workflow)
     return (
       <FeedCreation
@@ -568,6 +1091,18 @@ export function CommunityFeed({
         onPreview={(preview) => {
           void handlePublishFromCreation(preview);
         }}
+      />
+    );
+
+  if (activePost)
+    return (
+      <PostDetailView
+        post={activePost}
+        currentUserId={user?.id ?? null}
+        onBack={() => setOpenPostId(null)}
+        onToggleLike={handleToggleLike}
+        onDeletePost={handleDeletePost}
+        onCommentCountDelta={handleCommentCountDelta}
       />
     );
 
@@ -657,6 +1192,7 @@ export function CommunityFeed({
                 key={post.id}
                 post={post}
                 currentUserId={user?.id ?? null}
+                onOpenPost={(postId) => setOpenPostId(postId)}
                 onToggleLike={handleToggleLike}
                 onDeletePost={handleDeletePost}
                 onCommentCountDelta={handleCommentCountDelta}

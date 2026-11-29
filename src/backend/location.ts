@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core';
+import { Geolocation } from '@capacitor/geolocation';
 import { requireAuthenticatedUser, supabase } from './supabase';
 import { reverseGeocodeCoords } from './maps';
 
@@ -21,10 +23,85 @@ export interface LiveLocationRecord {
   profile?: LiveLocationProfile | null;
 }
 
-export function getDeviceCoordinates(): Promise<{
+async function reverseGeocodeFallback(
+  lat: number,
+  lng: number,
+): Promise<string | null> {
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=json&zoom=14&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}`,
+      { headers: { Accept: 'application/json' } },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      address?: {
+        suburb?: string;
+        neighbourhood?: string;
+        city_district?: string;
+        city?: string;
+        town?: string;
+        village?: string;
+        state?: string;
+      };
+      display_name?: string;
+    };
+    const addr = data.address;
+    if (addr) {
+      const area =
+        addr.suburb ||
+        addr.neighbourhood ||
+        addr.city_district ||
+        addr.village ||
+        '';
+      const city = addr.city || addr.town || addr.state || '';
+      const combined = [area, city].filter(Boolean).join(', ');
+      if (combined) return combined;
+    }
+    return data.display_name?.split(',').slice(0, 2).join(',').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getDeviceCoordinates(): Promise<{
   latitude: number;
   longitude: number;
 }> {
+  if (Capacitor.isNativePlatform()) {
+    let perms = await Geolocation.checkPermissions();
+    if (perms.location !== 'granted' && perms.coarseLocation !== 'granted') {
+      perms = await Geolocation.requestPermissions();
+    }
+    if (perms.location !== 'granted' && perms.coarseLocation !== 'granted') {
+      throw new Error(
+        'Location permission denied. Enable Location for MSGI One in Android Settings.',
+      );
+    }
+
+    try {
+      const pos = await Geolocation.getCurrentPosition({
+        enableHighAccuracy: true,
+        timeout: 12000,
+        maximumAge: 5000,
+      });
+      return {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+      };
+    } catch {
+      // Indoor fallback using network/Wi-Fi location when GPS satellite lock times out
+      const pos = await Geolocation.getCurrentPosition({
+        enableHighAccuracy: false,
+        timeout: 12000,
+        maximumAge: 30000,
+      });
+      return {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+      };
+    }
+  }
+
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) {
       reject(new Error('Geolocation is not supported on this device.'));
@@ -37,8 +114,20 @@ export function getDeviceCoordinates(): Promise<{
           latitude: pos.coords.latitude,
           longitude: pos.coords.longitude,
         }),
-      (err) => reject(new Error(err.message || 'Location permission denied.')),
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
+      () => {
+        // Retry once with lower accuracy for indoors/desktop browsers
+        navigator.geolocation.getCurrentPosition(
+          (pos) =>
+            resolve({
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+            }),
+          (err) =>
+            reject(new Error(err.message || 'Location permission denied.')),
+          { enableHighAccuracy: false, timeout: 12000, maximumAge: 30000 },
+        );
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
     );
   });
 }
@@ -62,7 +151,7 @@ export async function updateLiveLocation(input: {
         is_sharing: input.isSharing,
         updated_at: new Date().toISOString(),
       },
-      { onConflict: 'user_id' }
+      { onConflict: 'user_id' },
     )
     .select()
     .single();
@@ -107,13 +196,15 @@ export async function fetchActiveLocations(): Promise<LiveLocationRecord[]> {
   const userIds = locations.map((l) => l.user_id);
   const { data: profiles, error: profError } = await supabase
     .from('profiles')
-    .select('user_id, full_name, avatar_url, headline, company, city, is_verified')
+    .select(
+      'user_id, full_name, avatar_url, headline, company, city, is_verified',
+    )
     .in('user_id', userIds);
 
   if (profError) throw profError;
 
   const profileMap = new Map(
-    ((profiles ?? []) as LiveLocationProfile[]).map((p) => [p.user_id, p])
+    ((profiles ?? []) as LiveLocationProfile[]).map((p) => [p.user_id, p]),
   );
 
   return locations.map((loc) => ({
@@ -122,15 +213,13 @@ export async function fetchActiveLocations(): Promise<LiveLocationRecord[]> {
   }));
 }
 
-export function subscribeToLiveLocations(
-  onChange: () => void
-): () => void {
+export function subscribeToLiveLocations(onChange: () => void): () => void {
   const channel = supabase
     .channel('live-locations-feed')
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'live_locations' },
-      () => onChange()
+      () => onChange(),
     )
     .subscribe();
 
@@ -147,12 +236,12 @@ export interface UpdateLiveLocationWithLabelInput {
 }
 
 /**
- * Enhanced location update helper that resolves coordinates (or device GPS),
- * reverses geocodes to a human-readable city/neighborhood label via Google Maps,
- * and upserts the location into public.live_locations.
+ * Resolves live device GPS coordinates, reverse-geocodes them into a readable
+ * area/city label (Google Maps with OpenStreetMap fallback), and upserts into
+ * public.live_locations.
  */
 export async function updateLiveLocationWithLabel(
-  input?: UpdateLiveLocationWithLabelInput
+  input?: UpdateLiveLocationWithLabelInput,
 ): Promise<LiveLocationRecord> {
   let lat = input?.latitude;
   let lng = input?.longitude;
@@ -163,14 +252,18 @@ export async function updateLiveLocationWithLabel(
     lng = coords.longitude;
   }
 
-  let label: string = input?.fallbackLabel || 'Nearby';
+  let label: string = input?.fallbackLabel || 'Live location';
   try {
     const resolved = await reverseGeocodeCoords(lat, lng);
     if (resolved && resolved.trim().length > 0) {
       label = resolved.trim();
+    } else {
+      const osmLabel = await reverseGeocodeFallback(lat, lng);
+      if (osmLabel) label = osmLabel;
     }
   } catch {
-    // Keep fallback label on any failure
+    const osmLabel = await reverseGeocodeFallback(lat, lng);
+    if (osmLabel) label = osmLabel;
   }
 
   return updateLiveLocation({
