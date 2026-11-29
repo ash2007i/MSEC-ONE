@@ -246,7 +246,7 @@ export function AuthFlow({
     );
   const register = detailsMode || view === "register";
   const visibleDetail = (key: keyof MembershipDetails) =>
-    register && (!detailsMode || Boolean(missing?.[key]));
+    register && (!detailsMode || key === "fullName" || Boolean(missing?.[key]));
   const disabled = action.busy || checking || Boolean(restoreError);
   return (
     <RecoveryShell compactTagline grainBackground>
