@@ -3,6 +3,7 @@ import { supabase } from './supabase';
 import {
   normalizeAuthError,
   signIn as backendSignIn,
+  signInWithGoogle as backendSignInWithGoogle,
   signOut as backendSignOut,
 } from './auth';
 import { getMyFullProfile, type FullProfile, type Profile } from './profile';
@@ -83,7 +84,9 @@ const CODE_TO_INSTITUTION: Record<string, string> = {
   MCW: institutions[2],
 };
 
-function toInstitutionCode(nameOrCode?: string | null): InstitutionCode | undefined {
+function toInstitutionCode(
+  nameOrCode?: string | null,
+): InstitutionCode | undefined {
   if (!nameOrCode) return undefined;
   return INSTITUTION_TO_CODE[nameOrCode.trim()];
 }
@@ -212,7 +215,7 @@ function mapAuthErrorToFlowError(err: unknown): AuthFlowError {
 }
 
 // ============================================================================
-// 1. MembershipAuthService (One-Time Alumni Access Code Gate)
+// 1. MembershipAuthService (Alumni Registry + Email Access Code Gate)
 // ============================================================================
 
 async function requestRegistryAccessCode(details: {
@@ -258,7 +261,7 @@ const membershipAuthService: MembershipAuthService = {
     const full = await getMyFullProfile().catch(() => null);
     assertNotAborted(signal);
 
-    // Already-verified alumni (e.g. alumini@a.com) & admins enter directly
+    // Already-verified alumni & admins enter directly
     if (isMemberVerified(full?.profile ?? null)) {
       writePendingReg(null);
       return {
@@ -267,13 +270,24 @@ const membershipAuthService: MembershipAuthService = {
           user.id,
           email,
           full?.profile ?? null,
-          String(user.user_metadata?.full_name ?? user.user_metadata?.name ?? ''),
+          String(
+            user.user_metadata?.full_name ?? user.user_metadata?.name ?? '',
+          ),
         ),
       };
     }
 
-    // Unverified account (fresh email signup or Google login) must complete details + redeem one-time code
-    const details = extractPendingDetails(user, full, readPendingReg());
+    // Require registry identity match before allowing the access-code screen
+    const isRegistryMatched = Boolean(user.user_metadata?.registry_matched);
+    const rawDetails = extractPendingDetails(user, full, readPendingReg());
+    const details = isRegistryMatched
+      ? rawDetails
+      : {
+          fullName: rawDetails.fullName ?? '',
+          birthYear: '',
+          graduationYear: '',
+          institution: '',
+        };
     writePendingReg({ email, details });
     return {
       status: 'pending',
@@ -326,6 +340,11 @@ const membershipAuthService: MembershipAuthService = {
           institution: input.institution,
         });
         assertNotAborted(signal);
+
+        await supabase.auth.updateUser({
+          data: { registry_matched: true },
+        });
+        assertNotAborted(signal);
       }
 
       const pending: PendingRegState = {
@@ -345,7 +364,10 @@ const membershipAuthService: MembershipAuthService = {
         details: pending.details,
       };
     } catch (err) {
-      if (err instanceof ServiceUnavailableError || err instanceof AuthFlowError) {
+      if (
+        err instanceof ServiceUnavailableError ||
+        err instanceof AuthFlowError
+      ) {
         throw err;
       }
       throw mapAuthErrorToFlowError(err);
@@ -376,8 +398,23 @@ const membershipAuthService: MembershipAuthService = {
         };
       }
 
-      // Signed in, but still needs to redeem a valid one-time alumni code
-      const details = extractPendingDetails(data.user, full, readPendingReg());
+      // Signed in, but still needs registry match + valid access code
+      const isRegistryMatched = Boolean(
+        data.user.user_metadata?.registry_matched,
+      );
+      const rawDetails = extractPendingDetails(
+        data.user,
+        full,
+        readPendingReg(),
+      );
+      const details = isRegistryMatched
+        ? rawDetails
+        : {
+            fullName: rawDetails.fullName ?? '',
+            birthYear: '',
+            graduationYear: '',
+            institution: '',
+          };
       writePendingReg({ email: userEmail, details });
       return {
         status: 'pending',
@@ -397,11 +434,11 @@ const membershipAuthService: MembershipAuthService = {
 
   async signInGoogle(signal) {
     assertNotAborted(signal);
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: window.location.origin },
-    });
-    if (error) throw new AuthFlowError('google-failed');
+    try {
+      await backendSignInWithGoogle();
+    } catch {
+      throw new AuthFlowError('google-failed');
+    }
     return new Promise<MembershipSession>(() => {});
   },
 
@@ -424,7 +461,7 @@ const membershipAuthService: MembershipAuthService = {
     });
     assertNotAborted(signal);
 
-    // 2. Save matched details to user metadata & profile
+    // 2. Save matched details & registry_matched flag to user metadata & profile
     await supabase.auth.updateUser({
       data: {
         full_name: cleanName,
@@ -432,8 +469,10 @@ const membershipAuthService: MembershipAuthService = {
         graduation_year: graduationYear,
         institution_code: institutionCode ?? null,
         institution: details.institution,
+        registry_matched: true,
       },
     });
+    assertNotAborted(signal);
 
     await supabase
       .from('profiles')
@@ -489,7 +528,11 @@ const membershipAuthService: MembershipAuthService = {
 
     const fullAfter = await getMyFullProfile().catch(() => null);
     assertNotAborted(signal);
-    const details = extractPendingDetails(activeUser, fullAfter, readPendingReg());
+    const details = extractPendingDetails(
+      activeUser,
+      fullAfter,
+      readPendingReg(),
+    );
     writePendingReg(null);
 
     return {
@@ -597,7 +640,9 @@ function mapNotificationKind(type: string): NotificationKind {
   }
 }
 
-function mapNotificationTarget(item: AppNotification): NotificationTarget | undefined {
+function mapNotificationTarget(
+  item: AppNotification,
+): NotificationTarget | undefined {
   if (!item.targetType || !item.targetId) return undefined;
   const tid = item.targetId.trim();
   if (!tid) return undefined;
@@ -636,7 +681,9 @@ function toNetworkNotification(item: AppNotification): NetworkNotification {
     createdAt: item.createdAt,
     read: Boolean(item.isRead),
     ...(subjectText ? { subject: subjectText } : {}),
-    ...(mapNotificationTarget(item) ? { target: mapNotificationTarget(item) } : {}),
+    ...(mapNotificationTarget(item)
+      ? { target: mapNotificationTarget(item) }
+      : {}),
   };
 }
 
