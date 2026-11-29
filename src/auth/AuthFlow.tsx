@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button, InlineMessage, SelectField, TextField } from "../settings/ui";
-import { IconAction, PageHeading, RecoveryShell, useInvalidFocus } from "../network/ui";
+import {
+  IconAction,
+  PageHeading,
+  RecoveryShell,
+  useInvalidFocus,
+} from "../network/ui";
 import { useServiceAction } from "../network/useServiceAction";
 import { requireService } from "../network/services";
 import { validateEmail } from "../settings/model";
 import { Icon } from "../ui/chrome";
 import googleLogo from "./google.svg";
+import { signInWithGoogle } from "../backend/auth";
+import { supabase } from "../backend/supabase";
 import { AccessCodeVerification } from "./AccessCodeVerification";
 import {
   AuthFlowError,
@@ -33,7 +40,13 @@ const blank: Registration = {
 type Verified = Extract<MembershipSession, { status: "verified" }>;
 type Pending = Extract<MembershipSession, { status: "pending" }>;
 
-function GoogleButton({ onClick, disabled }: { onClick: () => void; disabled: boolean }) {
+function GoogleButton({
+  onClick,
+  disabled,
+}: {
+  onClick: () => void;
+  disabled: boolean;
+}) {
   return (
     <Button
       variant="secondary"
@@ -41,7 +54,8 @@ function GoogleButton({ onClick, disabled }: { onClick: () => void; disabled: bo
       onClick={onClick}
       disabled={disabled}
     >
-      <img src={googleLogo} alt="" className="membership-google-logo" /> Continue with Google
+      <img src={googleLogo} alt="" className="membership-google-logo" />{" "}
+      Continue with Google
     </Button>
   );
 }
@@ -79,11 +93,18 @@ export function AuthFlow({
   complete.current = onVerified;
   const currentYear = new Date().getFullYear();
   const years = (start: number) =>
-    Array.from({ length: currentYear - start + 1 }, (_, index) => String(currentYear - index));
+    Array.from({ length: currentYear - start + 1 }, (_, index) =>
+      String(currentYear - index),
+    );
   const missing = pending ? detailErrors(pending.details) : null;
-  const detailsMode = Boolean(pending && missing && Object.keys(missing).length);
-  const errors = detailsMode ? detailErrors(form) : registrationErrors(form, confirm);
-  const show = (key: keyof typeof errors) => (attempt ? errors[key] : undefined);
+  const detailsMode = Boolean(
+    pending && missing && Object.keys(missing).length,
+  );
+  const errors = detailsMode
+    ? detailErrors(form)
+    : registrationErrors(form, confirm);
+  const show = (key: keyof typeof errors) =>
+    attempt ? errors[key] : undefined;
   function set<K extends keyof Registration>(key: K, value: Registration[K]) {
     setForm((current) => ({ ...current, [key]: value }));
   }
@@ -114,13 +135,25 @@ export function AuthFlow({
         if (!controller.signal.aborted && session) accept(session);
       } catch {
         if (!controller.signal.aborted)
-          setRestoreError("Your session could not be checked. Please try again before continuing.");
+          setRestoreError(
+            "Your session could not be checked. Please try again before continuing.",
+          );
       } finally {
         if (!controller.signal.aborted) setChecking(false);
       }
     })();
     return () => controller.abort();
   }, [service, restoreRetry]);
+
+  useEffect(() => {
+    if (!service) return;
+    const { data } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+        setRestoreRetry((value) => value + 1);
+      }
+    });
+    return () => data.subscription.unsubscribe();
+  }, [service]);
 
   function switchView(next: "register" | "login") {
     setView(next);
@@ -137,10 +170,14 @@ export function AuthFlow({
       setVerifiedView(true);
       return;
     }
-    void action.run(async (signal) => {
-      const auth = requireService(service, disconnected);
-      return auth.signInGoogle(signal);
-    }, accept);
+    void action.run(
+      async () => {
+        requireService(service, disconnected);
+        await signInWithGoogle();
+        return null;
+      },
+      () => {},
+    );
   }
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -161,22 +198,32 @@ export function AuthFlow({
         const { fullName, birthYear, graduationYear, institution } = form;
         const result = validateSession(
           await auth.completeProfile(
-            { fullName: fullName.trim(), birthYear, graduationYear, institution },
+            {
+              fullName: fullName.trim(),
+              birthYear,
+              graduationYear,
+              institution,
+            },
             signal,
           ),
         );
-        if (result.status !== "pending") throw new AuthFlowError("registration-failed");
+        if (result.status !== "pending")
+          throw new AuthFlowError("registration-failed");
         return result;
       }
       if (view === "login")
-        return auth.signIn({ email: form.email.trim(), password: form.password }, signal);
+        return auth.signIn(
+          { email: form.email.trim(), password: form.password },
+          signal,
+        );
       const result = validateSession(
         await auth.register(
           { ...form, fullName: form.fullName.trim(), email: form.email.trim() },
           signal,
         ),
       );
-      if (result.status !== "pending") throw new AuthFlowError("registration-failed");
+      if (result.status !== "pending")
+        throw new AuthFlowError("registration-failed");
       return result;
     }, accept);
   }
@@ -186,7 +233,11 @@ export function AuthFlow({
         service={service}
         onVerified={onVerified}
         onPreview={!service ? onPreview : undefined}
-        backLabel={!service && view === "register" ? "Back to Create Profile" : "Back to Login"}
+        backLabel={
+          !service && view === "register"
+            ? "Back to Create Profile"
+            : "Back to Login"
+        }
         onBack={() => {
           if (!service) setVerifiedView(false);
           else switchView("login");
@@ -218,7 +269,8 @@ export function AuthFlow({
               "Create Profile"
             ) : (
               <>
-                Log in to <span className="membership-brand-name">MSGI ONE</span>
+                Log in to{" "}
+                <span className="membership-brand-name">MSGI ONE</span>
               </>
             )
           }
@@ -229,13 +281,20 @@ export function AuthFlow({
           }
         />
         {notice && <InlineMessage>{notice}</InlineMessage>}
-        {!service && !onPreview && <InlineMessage>{disconnected}</InlineMessage>}
-        {checking && <InlineMessage>Checking your authentication session…</InlineMessage>}
+        {!service && !onPreview && (
+          <InlineMessage>{disconnected}</InlineMessage>
+        )}
+        {checking && (
+          <InlineMessage>Checking your authentication session…</InlineMessage>
+        )}
         {restoreError && (
           <InlineMessage
             tone="error"
             action={
-              <Button variant="ghost" onClick={() => setRestoreRetry((value) => value + 1)}>
+              <Button
+                variant="ghost"
+                onClick={() => setRestoreRetry((value) => value + 1)}
+              >
                 Try again
               </Button>
             }
@@ -245,8 +304,9 @@ export function AuthFlow({
         )}
         {detailsMode && (
           <InlineMessage>
-            Authenticated as {pending?.email}. Complete only the missing membership details below.
-            Google authentication alone does not verify MSGI membership.
+            Authenticated as {pending?.email}. Complete only the missing
+            membership details below. Google authentication alone does not
+            verify MSGI membership.
           </InlineMessage>
         )}
         {visibleDetail("fullName") && (
@@ -362,7 +422,12 @@ export function AuthFlow({
                   icon={visible.password ? "eyeOff" : "eye"}
                   label={visible.password ? "Hide password" : "Show password"}
                   pressed={visible.password}
-                  onClick={() => setVisible((value) => ({ ...value, password: !value.password }))}
+                  onClick={() =>
+                    setVisible((value) => ({
+                      ...value,
+                      password: !value.password,
+                    }))
+                  }
                 />
               }
             />
@@ -379,15 +444,26 @@ export function AuthFlow({
                 autoComplete="new-password"
                 hint="Use 8–128 characters including a letter and a number."
                 onChange={(event) => setConfirm(event.target.value)}
-                error={attempt ? registrationErrors(form, confirm).confirm : undefined}
+                error={
+                  attempt
+                    ? registrationErrors(form, confirm).confirm
+                    : undefined
+                }
                 trailing={
                   <IconAction
                     icon={visible.confirm ? "eyeOff" : "eye"}
                     label={
-                      visible.confirm ? "Hide confirmation password" : "Show confirmation password"
+                      visible.confirm
+                        ? "Hide confirmation password"
+                        : "Show confirmation password"
                     }
                     pressed={visible.confirm}
-                    onClick={() => setVisible((value) => ({ ...value, confirm: !value.confirm }))}
+                    onClick={() =>
+                      setVisible((value) => ({
+                        ...value,
+                        confirm: !value.confirm,
+                      }))
+                    }
                   />
                 }
               />
@@ -405,7 +481,9 @@ export function AuthFlow({
             Forgot Password?
           </Button>
         )}
-        {action.error && <InlineMessage tone="error">{action.error}</InlineMessage>}
+        {action.error && (
+          <InlineMessage tone="error">{action.error}</InlineMessage>
+        )}
         <Button
           type="submit"
           className="set-button--block"
@@ -417,11 +495,15 @@ export function AuthFlow({
         </Button>
         {!detailsMode && <GoogleButton onClick={google} disabled={disabled} />}
         <div className="auth-switch">
-          <span>{register ? "Already have an account?" : "Don't have an account?"}</span>
+          <span>
+            {register ? "Already have an account?" : "Don't have an account?"}
+          </span>
           <Button
             variant="ghost"
             className="membership-text-link membership-login-light-ink"
-            style={!register ? { color: "rgba(216, 188, 131, 0.8)" } : undefined}
+            style={
+              !register ? { color: "rgba(216, 188, 131, 0.8)" } : undefined
+            }
             disabled={disabled}
             onClick={() => switchView(register ? "login" : "register")}
           >

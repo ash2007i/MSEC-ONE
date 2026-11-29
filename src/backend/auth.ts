@@ -5,6 +5,8 @@ import {
   validateRegistrationStep2,
   type InstitutionCode,
 } from './onboarding';
+import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 
 export interface SignUpInput {
   email: string;
@@ -290,4 +292,64 @@ export async function completeGuidedRegistration(
   } catch (err) {
     throw new Error(normalizeAuthError(err));
   }
+}
+
+
+export async function signInWithGoogle(): Promise<void> {
+  const isNative = Capacitor.isNativePlatform();
+  const redirectTo = isNative
+    ? 'msgione://auth/callback'
+    : `${window.location.origin}${window.location.pathname}`;
+
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo,
+      skipBrowserRedirect: isNative,
+      queryParams: {
+        prompt: 'select_account',
+      },
+    },
+  });
+
+  if (error) throw new Error(normalizeAuthError(error));
+
+  if (isNative) {
+    if (!data?.url) {
+      throw new Error('Google sign-in URL was not returned by Supabase.');
+    }
+    await Browser.open({ url: data.url, windowName: '_self' });
+  }
+}
+
+export async function completeOAuthCallbackUrl(
+  rawUrl: string,
+): Promise<boolean> {
+  if (!rawUrl.startsWith('msgione://auth')) return false;
+
+  const parsed = new URL(rawUrl);
+  const code = parsed.searchParams.get('code');
+
+  if (code) {
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    if (error) throw error;
+    await Browser.close().catch(() => {});
+    return true;
+  }
+
+  const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''));
+  const accessToken = hashParams.get('access_token');
+  const refreshToken = hashParams.get('refresh_token');
+
+  if (accessToken && refreshToken) {
+    const { error } = await supabase.auth.setSession({
+      access_token: accessToken,
+      refresh_token: refreshToken,
+    });
+    if (error) throw error;
+    await Browser.close().catch(() => {});
+    return true;
+  }
+
+  return false;
 }

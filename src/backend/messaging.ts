@@ -304,3 +304,122 @@ export function subscribeToConversation(
     void supabase.removeChannel(channel);
   };
 }
+
+export interface ChatAttachmentMeta {
+  url: string;
+  name: string;
+  mime: string;
+  size: number;
+  kind: 'image' | 'file';
+}
+
+const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+export function parseChatAttachment(
+  raw: string | null | undefined,
+): ChatAttachmentMeta | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Partial<ChatAttachmentMeta>;
+      if (typeof parsed.url === 'string' && parsed.url.trim()) {
+        return {
+          url: parsed.url.trim(),
+          name: parsed.name?.trim() || 'Attachment',
+          mime: parsed.mime?.trim() || 'application/octet-stream',
+          size: typeof parsed.size === 'number' ? parsed.size : 0,
+          kind: parsed.kind === 'image' ? 'image' : 'file',
+        };
+      }
+    } catch {
+      // Fall through to plain URL handling
+    }
+  }
+
+  const isImg = /\.(png|jpe?g|gif|webp|avif)(\?|$)/i.test(trimmed);
+  const name = trimmed.split('/').pop()?.split('?')[0] || 'Attachment';
+  return {
+    url: trimmed,
+    name,
+    mime: isImg ? 'image/jpeg' : 'application/octet-stream',
+    size: 0,
+    kind: isImg ? 'image' : 'file',
+  };
+}
+
+async function compressChatImage(file: File): Promise<Blob> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    return await new Promise<Blob>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1440;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(file);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (blob) => resolve(blob ?? file),
+          'image/jpeg',
+          0.84,
+        );
+      };
+      img.onerror = () => resolve(file);
+      img.src = objectUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function uploadChatAttachment(
+  conversationId: string,
+  file: File,
+): Promise<string> {
+  const user = await requireAuthenticatedUser();
+
+  if (file.size > MAX_CHAT_FILE_BYTES) {
+    throw new Error('File is too large. Maximum attachment size is 10 MB.');
+  }
+
+  const isImage = file.type.startsWith('image/');
+  const payload = isImage ? await compressChatImage(file) : file;
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+  const extName = isImage ? safeName.replace(/\.[^.]+$/, '.jpg') : safeName;
+  const filePath = `${user.id}/${conversationId}/${Date.now()}-${extName}`;
+
+  const { error: uploadErr } = await supabase.storage
+    .from('chat-media')
+    .upload(filePath, payload, {
+      upsert: false,
+      contentType: isImage
+        ? 'image/jpeg'
+        : file.type || 'application/octet-stream',
+    });
+
+  if (uploadErr) {
+    throw new Error(
+      `Attachment upload failed (${uploadErr.message}). Make sure the chat-media bucket SQL has been run.`,
+    );
+  }
+
+  const { data } = supabase.storage.from('chat-media').getPublicUrl(filePath);
+  const meta: ChatAttachmentMeta = {
+    url: data.publicUrl,
+    name: file.name,
+    mime: isImage ? 'image/jpeg' : file.type || 'application/octet-stream',
+    size: payload.size,
+    kind: isImage ? 'image' : 'file',
+  };
+
+  return JSON.stringify(meta);
+}

@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
   type ReactNode,
 } from "react";
 import { ChatIcon, type ChatIconName } from "./ChatIcon";
@@ -16,8 +17,10 @@ import {
   getInboxConversations,
   getOrCreateDirectConversation,
   markMessagesAsRead,
+  parseChatAttachment,
   sendMessage,
   subscribeToConversation,
+  uploadChatAttachment,
   type ChatMemberProfile,
   type ChatMessage,
   type InboxConversation,
@@ -58,11 +61,72 @@ function formatChatTime(iso: string): string {
   return date.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 }
 
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "M";
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function MediaIcon({ kind }: { kind: "image" | "paperclip" | "file" }) {
+  if (kind === "image") {
+    return (
+      <svg
+        width="19"
+        height="19"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        <rect x="3" y="3" width="18" height="18" rx="3" />
+        <circle cx="8.5" cy="8.5" r="1.5" />
+        <path d="m21 15-5-5L5 21" />
+      </svg>
+    );
+  }
+  if (kind === "paperclip") {
+    return (
+      <svg
+        width="19"
+        height="19"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 2 14 8 20 8" />
+    </svg>
+  );
 }
 
 function LiveAvatar({
@@ -465,9 +529,15 @@ export function MessagingInbox({
                 {filteredConversations.map((item) => {
                   const info = resolvePartner(item, user?.id);
                   const last = item.lastMessage;
+                  const lastAttachment = parseChatAttachment(
+                    last?.attachment_path,
+                  );
+                  const prefix = last?.sender_id === user?.id ? "You: " : "";
                   const preview = last?.message_text
-                    ? `${last.sender_id === user?.id ? "You: " : ""}${last.message_text}`
-                    : "No messages yet. Say hello.";
+                    ? `${prefix}${last.message_text}`
+                    : lastAttachment
+                      ? `${prefix}${lastAttachment.kind === "image" ? "Photo" : `File: ${lastAttachment.name}`}`
+                      : "No messages yet. Say hello.";
                   const timeLabel = formatChatTime(
                     last?.created_at ?? item.conversation.updated_at,
                   );
@@ -525,7 +595,7 @@ export function MessagingInbox({
 
             <p className="msg-session-note">
               <ChatIcon name="shield" size={13} />
-              Live Supabase Realtime · End-to-end synced across devices
+              Live Supabase Realtime · Synced across devices
             </p>
           </>
         ) : (
@@ -623,6 +693,10 @@ export function ConversationScreen({
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState("");
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(
+    null,
+  );
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [headerMenu, setHeaderMenu] = useState(false);
@@ -632,6 +706,38 @@ export function ConversationScreen({
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const clearPendingAttachment = useCallback(() => {
+    setPendingFile(null);
+    setPendingPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+    };
+  }, [pendingPreviewUrl]);
+
+  const handleSelectAttachment = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.currentTarget.value = "";
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setError("File is too large. Choose a file under 10 MB.");
+      return;
+    }
+    setError(null);
+    setPendingFile(file);
+    setPendingPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return file.type.startsWith("image/") ? URL.createObjectURL(file) : null;
+    });
+  };
 
   const loadMessages = useCallback(async () => {
     setLoading(true);
@@ -695,22 +801,39 @@ export function ConversationScreen({
   const displayedMessages = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return messages;
-    return messages.filter((m) =>
-      (m.message_text ?? "").toLowerCase().includes(q),
-    );
+    return messages.filter((m) => {
+      const att = parseChatAttachment(m.attachment_path);
+      return `${m.message_text ?? ""} ${att?.name ?? ""}`
+        .toLowerCase()
+        .includes(q);
+    });
   }, [messages, search]);
+
+  const canSend = Boolean(draft.trim() || pendingFile) && !sending;
 
   const handleSend = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || sending) return;
+    if ((!trimmed && !pendingFile) || sending) return;
     setSending(true);
     setError(null);
     try {
-      const saved = await sendMessage(chat.conversationId, trimmed);
+      let attachmentPayload: string | null = null;
+      if (pendingFile) {
+        attachmentPayload = await uploadChatAttachment(
+          chat.conversationId,
+          pendingFile,
+        );
+      }
+      const saved = await sendMessage(
+        chat.conversationId,
+        trimmed,
+        attachmentPayload,
+      );
       setMessages((prev) =>
         prev.some((m) => m.id === saved.id) ? prev : [...prev, saved],
       );
       setDraft("");
+      clearPendingAttachment();
       if (composer.current) composer.current.style.height = "auto";
       composer.current?.focus();
     } catch (err) {
@@ -892,8 +1015,8 @@ export function ConversationScreen({
           <>
             {!messages.length && (
               <EmptyState title="Start a meaningful conversation">
-                Say hello to {chat.partnerName.split(" ")[0]}. Messages sync in
-                real time.
+                Say hello to {chat.partnerName.split(" ")[0]}. Messages and
+                attachments sync in real time.
               </EmptyState>
             )}
             {messages.length > 0 && !displayedMessages.length && (
@@ -903,6 +1026,8 @@ export function ConversationScreen({
             )}
             {displayedMessages.map((msg) => {
               const isMine = msg.sender_id === user?.id;
+              const attachment = parseChatAttachment(msg.attachment_path);
+
               return (
                 <div
                   key={msg.id}
@@ -916,7 +1041,11 @@ export function ConversationScreen({
                     <IconButton
                       icon="copy"
                       label="Copy message"
-                      onClick={() => void handleCopy(msg.message_text ?? "")}
+                      onClick={() =>
+                        void handleCopy(
+                          msg.message_text || attachment?.url || "",
+                        )
+                      }
                     />
                     {isMine && (
                       <IconButton
@@ -927,12 +1056,80 @@ export function ConversationScreen({
                     )}
                   </div>
                   <div className="msg-bubble">
-                    <p
-                      className="msg-message-text"
-                      style={{ whiteSpace: "pre-wrap" }}
-                    >
-                      {msg.message_text}
-                    </p>
+                    {attachment && attachment.kind === "image" && (
+                      <a
+                        href={attachment.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          display: "block",
+                          marginBottom: msg.message_text ? "6px" : "4px",
+                        }}
+                      >
+                        <img
+                          src={attachment.url}
+                          alt={attachment.name}
+                          style={{
+                            maxWidth: "230px",
+                            maxHeight: "230px",
+                            width: "100%",
+                            borderRadius: "10px",
+                            objectFit: "cover",
+                            display: "block",
+                          }}
+                        />
+                      </a>
+                    )}
+                    {attachment && attachment.kind === "file" && (
+                      <a
+                        href={attachment.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        download={attachment.name}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "8px",
+                          padding: "8px 10px",
+                          borderRadius: "10px",
+                          background: "rgba(255,255,255,0.12)",
+                          color: "inherit",
+                          textDecoration: "none",
+                          marginBottom: msg.message_text ? "6px" : "4px",
+                          maxWidth: "240px",
+                        }}
+                      >
+                        <MediaIcon kind="file" />
+                        <span style={{ overflow: "hidden" }}>
+                          <strong
+                            style={{
+                              display: "block",
+                              fontSize: "0.84rem",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {attachment.name}
+                          </strong>
+                          {attachment.size > 0 && (
+                            <small
+                              style={{ opacity: 0.78, fontSize: "0.72rem" }}
+                            >
+                              {formatFileSize(attachment.size)} · Tap to open
+                            </small>
+                          )}
+                        </span>
+                      </a>
+                    )}
+                    {msg.message_text && (
+                      <p
+                        className="msg-message-text"
+                        style={{ whiteSpace: "pre-wrap" }}
+                      >
+                        {msg.message_text}
+                      </p>
+                    )}
                     <span className="msg-receipt msg-receipt--sent">
                       <time>{formatChatTime(msg.created_at)}</time>
                       {isMine && <ChatIcon name="checks" size={13} />}
@@ -953,18 +1150,122 @@ export function ConversationScreen({
       )}
 
       <div className="msg-composer">
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*"
+          style={{ display: "none" }}
+          onChange={handleSelectAttachment}
+        />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,image/*"
+          style={{ display: "none" }}
+          onChange={handleSelectAttachment}
+        />
+
+        {pendingFile && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "10px",
+              padding: "8px 10px",
+              marginBottom: "8px",
+              borderRadius: "12px",
+              background: "rgba(15, 36, 72, 0.08)",
+              border: "1px solid rgba(216, 188, 131, 0.35)",
+            }}
+          >
+            {pendingPreviewUrl ? (
+              <img
+                src={pendingPreviewUrl}
+                alt="Selected preview"
+                style={{
+                  width: "44px",
+                  height: "44px",
+                  borderRadius: "8px",
+                  objectFit: "cover",
+                  flexShrink: 0,
+                }}
+              />
+            ) : (
+              <span
+                style={{
+                  width: "40px",
+                  height: "40px",
+                  borderRadius: "8px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  background: "rgba(216, 188, 131, 0.22)",
+                  flexShrink: 0,
+                }}
+              >
+                <MediaIcon kind="file" />
+              </span>
+            )}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div
+                style={{
+                  fontSize: "0.84rem",
+                  fontWeight: 600,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {pendingFile.name}
+              </div>
+              <small style={{ opacity: 0.72, fontSize: "0.74rem" }}>
+                {formatFileSize(pendingFile.size)}
+              </small>
+            </div>
+            <IconButton
+              icon="close"
+              label="Remove attachment"
+              onClick={clearPendingAttachment}
+              disabled={sending}
+            />
+          </div>
+        )}
+
         <div className="msg-composer-row">
           <IconButton
             icon="smile"
             label="Open emoji picker"
             onClick={() => setEmojiOpen(true)}
+            disabled={sending}
           />
+          <button
+            type="button"
+            className="msg-icon-button"
+            aria-label="Attach image"
+            title="Attach image"
+            disabled={sending}
+            onClick={() => imageInputRef.current?.click()}
+          >
+            <MediaIcon kind="image" />
+          </button>
+          <button
+            type="button"
+            className="msg-icon-button"
+            aria-label="Attach file"
+            title="Attach file"
+            disabled={sending}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <MediaIcon kind="paperclip" />
+          </button>
           <div className="msg-input-shell">
             <textarea
               ref={composer}
               rows={1}
               value={draft}
-              placeholder="Write a message"
+              placeholder={
+                pendingFile ? "Add a caption (optional)" : "Write a message"
+              }
               aria-label="Message"
               disabled={sending}
               onChange={(e) => {
@@ -985,9 +1286,9 @@ export function ConversationScreen({
             />
           </div>
           <button
-            className={`msg-icon-button msg-send ${draft.trim() ? "is-ready" : ""}`}
+            className={`msg-icon-button msg-send ${canSend ? "is-ready" : ""}`}
             aria-label="Send message"
-            disabled={!draft.trim() || sending}
+            disabled={!canSend}
             onClick={() => void handleSend()}
           >
             <ChatIcon name={sending ? "clock" : "send"} />

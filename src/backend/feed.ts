@@ -273,3 +273,40 @@ export async function deletePostComment(commentId: string): Promise<void> {
 
   if (error) throw error;
 }
+
+
+export async function getMyFollowingIds(): Promise<string[]> {
+  const user = await requireAuthenticatedUser();
+  const { data, error } = await supabase
+    .from('user_follows')
+    .select('following_id')
+    .eq('follower_id', user.id);
+
+  if (error) {
+    // Gracefully degrade if user_follows migration hasn't been run yet
+    return [];
+  }
+  return (data ?? []).map((row) => row.following_id as string);
+}
+
+export async function followUser(targetUserId: string): Promise<void> {
+  const user = await requireAuthenticatedUser();
+  if (user.id === targetUserId) return;
+
+  const { error } = await supabase.from('user_follows').upsert(
+    { follower_id: user.id, following_id: targetUserId },
+    { onConflict: 'follower_id,following_id', ignoreDuplicates: true },
+  );
+  if (error) throw error;
+}
+
+export async function unfollowUser(targetUserId: string): Promise<void> {
+  const user = await requireAuthenticatedUser();
+  const { error } = await supabase
+    .from('user_follows')
+    .delete()
+    .eq('follower_id', user.id)
+    .eq('following_id', targetUserId);
+  if (error) throw error;
+}
+

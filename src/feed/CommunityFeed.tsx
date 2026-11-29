@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FeedCreation } from "./creation/FeedCreation";
 import {
   emptyEvent,
@@ -21,14 +21,19 @@ import {
   createPost,
   deletePost,
   deletePostComment,
+  followUser,
   getFeedPosts,
+  getMyFollowingIds,
   getPostComments,
   togglePostLike,
+  unfollowUser,
   type FeedPost as BackendFeedPost,
   type PostComment,
 } from "../backend/feed";
 import { listAlumniDirectory } from "../backend/profile";
 import { requireAuthenticatedUser, supabase } from "../backend/supabase";
+import type { CommunitySettings } from "../settings/model";
+import { buildFollowingFeed, rankForYouPosts } from "./feedAlgorithm";
 import "./feed.css";
 
 type FeedFilter = "For You" | "Following";
@@ -272,9 +277,30 @@ async function uploadFeedAttachments(
   return uploadedUrls;
 }
 
+function countActivePreferences(community?: CommunitySettings): number {
+  if (!community) return 0;
+  const oppCount = Object.values(community.opportunities).filter(
+    Boolean,
+  ).length;
+  const mentorCount = Object.values(community.mentorship).filter(
+    Boolean,
+  ).length;
+  return (
+    community.networkingInterests.length +
+    community.industries.length +
+    community.careerPreferences.length +
+    oppCount +
+    mentorCount
+  );
+}
+
 function LiveFeedPostCard({
   post,
   currentUserId,
+  isFollowing,
+  followBusy,
+  onToggleFollow,
+  matchReasons,
   onOpenPost,
   onToggleLike,
   onDeletePost,
@@ -282,9 +308,13 @@ function LiveFeedPostCard({
 }: {
   post: BackendFeedPost;
   currentUserId: string | null;
+  isFollowing: boolean;
+  followBusy: boolean;
+  onToggleFollow: (authorId: string) => Promise<void>;
+  matchReasons: string[];
   onOpenPost: (postId: string) => void;
   onToggleLike: (postId: string) => Promise<void>;
-  onDeletePost: (postId: string) => Promise<void>;
+  onDeletePost: (postId: string) => Promise<boolean>;
   onCommentCountDelta: (postId: string, delta: number) => void;
 }) {
   const [bookmarked, setBookmarked] = useState(false);
@@ -395,8 +425,9 @@ function LiveFeedPostCard({
             <Icon name="globe" size={11} />
           </small>
         </div>
-        {isOwner && (
+        {isOwner ? (
           <button
+            type="button"
             aria-label={`More options for ${authorPerson.name}`}
             onClick={(e) => {
               e.stopPropagation();
@@ -404,6 +435,36 @@ function LiveFeedPostCard({
             }}
           >
             <Icon name="more" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={followBusy}
+            aria-pressed={isFollowing}
+            onClick={(e) => {
+              e.stopPropagation();
+              void onToggleFollow(post.author_id);
+            }}
+            style={{
+              marginLeft: "auto",
+              padding: "5px 12px",
+              borderRadius: "999px",
+              fontSize: "0.76rem",
+              fontWeight: 700,
+              cursor: followBusy ? "wait" : "pointer",
+              opacity: followBusy ? 0.65 : 1,
+              border: isFollowing
+                ? "1px solid rgba(148,163,184,0.45)"
+                : "1px solid rgba(216,188,131,0.7)",
+              background: isFollowing
+                ? "transparent"
+                : "rgba(216,188,131,0.18)",
+              color: "inherit",
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+            }}
+          >
+            {isFollowing ? "Following" : "+ Follow"}
           </button>
         )}
       </div>
@@ -433,6 +494,33 @@ function LiveFeedPostCard({
           >
             Delete post
           </button>
+        </div>
+      )}
+
+      {matchReasons.length > 0 && (
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: "6px",
+            marginBottom: "6px",
+          }}
+        >
+          {matchReasons.map((reason) => (
+            <span
+              key={reason}
+              style={{
+                fontSize: "0.7rem",
+                fontWeight: 600,
+                padding: "2px 8px",
+                borderRadius: "999px",
+                background: "rgba(216, 188, 131, 0.16)",
+                border: "1px solid rgba(216, 188, 131, 0.35)",
+              }}
+            >
+              Matches {reason}
+            </span>
+          ))}
         </div>
       )}
 
@@ -611,6 +699,9 @@ function LiveFeedPostCard({
 function PostDetailView({
   post,
   currentUserId,
+  isFollowing,
+  followBusy,
+  onToggleFollow,
   onBack,
   onToggleLike,
   onDeletePost,
@@ -618,9 +709,12 @@ function PostDetailView({
 }: {
   post: BackendFeedPost;
   currentUserId: string | null;
+  isFollowing: boolean;
+  followBusy: boolean;
+  onToggleFollow: (authorId: string) => Promise<void>;
   onBack: () => void;
   onToggleLike: (postId: string) => Promise<void>;
-  onDeletePost: (postId: string) => Promise<void>;
+  onDeletePost: (postId: string) => Promise<boolean>;
   onCommentCountDelta: (postId: string, delta: number) => void;
 }) {
   const [comments, setComments] = useState<PostComment[]>([]);
@@ -694,7 +788,9 @@ function PostDetailView({
               className="save-link"
               style={{ color: "#f87171" }}
               onClick={() => {
-                void onDeletePost(post.id).then(onBack);
+                void onDeletePost(post.id).then((ok) => {
+                  if (ok) onBack();
+                });
               }}
             >
               Delete
@@ -729,6 +825,34 @@ function PostDetailView({
                 {post.category ? ` · ${post.category}` : ""}
               </small>
             </div>
+            {!isOwner && (
+              <button
+                type="button"
+                disabled={followBusy}
+                aria-pressed={isFollowing}
+                onClick={() => void onToggleFollow(post.author_id)}
+                style={{
+                  marginLeft: "auto",
+                  padding: "5px 12px",
+                  borderRadius: "999px",
+                  fontSize: "0.76rem",
+                  fontWeight: 700,
+                  cursor: followBusy ? "wait" : "pointer",
+                  opacity: followBusy ? 0.65 : 1,
+                  border: isFollowing
+                    ? "1px solid rgba(148,163,184,0.45)"
+                    : "1px solid rgba(216,188,131,0.7)",
+                  background: isFollowing
+                    ? "transparent"
+                    : "rgba(216,188,131,0.18)",
+                  color: "inherit",
+                  whiteSpace: "nowrap",
+                  flexShrink: 0,
+                }}
+              >
+                {isFollowing ? "Following" : "+ Follow"}
+              </button>
+            )}
           </div>
 
           <p className="feed-post__text feed-post__text--full">
@@ -864,15 +988,25 @@ export function CommunityFeed({
   onProfile,
   focusPostId,
   onCreationChange,
+  communityPreferences,
+  onOpenCommunityPreferences,
 }: {
   profile: AvatarPerson;
   onProfile: () => void;
   focusPostId?: string | null;
   onCreationChange?: (open: boolean) => void;
+  communityPreferences?: CommunitySettings;
+  onOpenCommunityPreferences?: () => void;
 }) {
-  const { user } = useAuth();
+  const { user, profile: authProfile } = useAuth();
   const [filter, setFilter] = useState<FeedFilter>("For You");
   const [posts, setPosts] = useState<BackendFeedPost[]>([]);
+  const [followingIds, setFollowingIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [followBusyIds, setFollowBusyIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [members, setMembers] = useState<AvatarPerson[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -890,7 +1024,7 @@ export function CommunityFeed({
     setLoading(true);
     setError(null);
     try {
-      const list = await getFeedPosts({ limit: 30 });
+      const list = await getFeedPosts({ limit: 50 });
       setPosts(list);
     } catch (err) {
       setError(
@@ -905,6 +1039,9 @@ export function CommunityFeed({
 
   useEffect(() => {
     void loadFeed();
+    void getMyFollowingIds()
+      .then((ids) => setFollowingIds(new Set(ids)))
+      .catch(() => {});
     void listAlumniDirectory()
       .then((rows) => {
         setMembers(
@@ -1046,14 +1183,51 @@ export function CommunityFeed({
     }
   };
 
-  const handleDeletePost = async (postId: string) => {
+  const handleToggleFollow = async (targetUserId: string) => {
+    if (!targetUserId || targetUserId === user?.id) return;
+    if (followBusyIds.has(targetUserId)) return;
+
+    const currentlyFollowing = followingIds.has(targetUserId);
+    setFollowBusyIds((prev) => new Set(prev).add(targetUserId));
+    setFollowingIds((prev) => {
+      const next = new Set(prev);
+      if (currentlyFollowing) next.delete(targetUserId);
+      else next.add(targetUserId);
+      return next;
+    });
+
+    try {
+      if (currentlyFollowing) await unfollowUser(targetUserId);
+      else await followUser(targetUserId);
+    } catch (err) {
+      setFollowingIds((prev) => {
+        const next = new Set(prev);
+        if (currentlyFollowing) next.add(targetUserId);
+        else next.delete(targetUserId);
+        return next;
+      });
+      setError(
+        err instanceof Error ? err.message : "Could not update follow status.",
+      );
+    } finally {
+      setFollowBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(targetUserId);
+        return next;
+      });
+    }
+  };
+
+  const handleDeletePost = async (postId: string): Promise<boolean> => {
     try {
       await deletePost(postId);
       setPosts((current) => current.filter((p) => p.id !== postId));
+      return true;
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not delete this post.",
       );
+      return false;
     }
   };
 
@@ -1067,10 +1241,29 @@ export function CommunityFeed({
     );
   };
 
-  const visiblePosts =
-    filter === "Following"
-      ? posts.filter((p) => p.author?.is_verified || p.author_id === user?.id)
-      : posts;
+  const rankedPosts = useMemo(() => {
+    if (filter === "Following") {
+      return buildFollowingFeed(posts, followingIds, user?.id ?? null);
+    }
+    return rankForYouPosts(posts, {
+      community: communityPreferences,
+      followingIds,
+      currentUserId: user?.id ?? null,
+      myCompany: authProfile?.company ?? undefined,
+    });
+  }, [
+    filter,
+    posts,
+    followingIds,
+    user?.id,
+    communityPreferences,
+    authProfile?.company,
+  ]);
+
+  const activePrefCount = useMemo(
+    () => countActivePreferences(communityPreferences),
+    [communityPreferences],
+  );
 
   const activePost = openPostId
     ? (posts.find((p) => p.id === openPostId) ?? null)
@@ -1099,6 +1292,9 @@ export function CommunityFeed({
       <PostDetailView
         post={activePost}
         currentUserId={user?.id ?? null}
+        isFollowing={followingIds.has(activePost.author_id)}
+        followBusy={followBusyIds.has(activePost.author_id)}
+        onToggleFollow={handleToggleFollow}
         onBack={() => setOpenPostId(null)}
         onToggleLike={handleToggleLike}
         onDeletePost={handleDeletePost}
@@ -1172,26 +1368,82 @@ export function CommunityFeed({
           </div>
         )}
 
+        {filter === "For You" && onOpenCommunityPreferences && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              padding: "8px 12px",
+              marginBottom: "10px",
+              borderRadius: "12px",
+              background: "rgba(15, 36, 72, 0.06)",
+              border: "1px solid rgba(148, 163, 184, 0.18)",
+              fontSize: "0.78rem",
+            }}
+          >
+            <span style={{ opacity: 0.85 }}>
+              {activePrefCount > 0
+                ? `Tuned to ${activePrefCount} community preference${activePrefCount === 1 ? "" : "s"}`
+                : "Personalize For You with your interests & career goals"}
+            </span>
+            <button
+              type="button"
+              onClick={onOpenCommunityPreferences}
+              style={{
+                background: "transparent",
+                border: "none",
+                fontWeight: 700,
+                color: "inherit",
+                textDecoration: "underline",
+                cursor: "pointer",
+                flexShrink: 0,
+              }}
+            >
+              Tune feed
+            </button>
+          </div>
+        )}
+
         <div className="feed-list">
           {loading ? (
             <div className="empty-state">
               <h3>Loading community feed…</h3>
               <p>Fetching live alumni posts from Supabase.</p>
             </div>
-          ) : visiblePosts.length === 0 ? (
+          ) : rankedPosts.length === 0 ? (
             <div className="empty-state">
-              <h3>No posts yet</h3>
-              <p>Be the first to share an update with the MSGI community.</p>
-              <button onClick={() => openCreation("post")}>
-                Create a Post
+              <h3>
+                {filter === "Following"
+                  ? "Not following anyone yet"
+                  : "No posts yet"}
+              </h3>
+              <p>
+                {filter === "Following"
+                  ? "Tap + Follow on alumni in For You to see their updates in chronological order here."
+                  : "Be the first to share an update with the MSGI community."}
+              </p>
+              <button
+                onClick={() =>
+                  filter === "Following"
+                    ? setFilter("For You")
+                    : openCreation("post")
+                }
+              >
+                {filter === "Following" ? "Explore For You" : "Create a Post"}
               </button>
             </div>
           ) : (
-            visiblePosts.map((post) => (
+            rankedPosts.map(({ post, matchReasons }) => (
               <LiveFeedPostCard
                 key={post.id}
                 post={post}
                 currentUserId={user?.id ?? null}
+                isFollowing={followingIds.has(post.author_id)}
+                followBusy={followBusyIds.has(post.author_id)}
+                onToggleFollow={handleToggleFollow}
+                matchReasons={filter === "For You" ? matchReasons : []}
                 onOpenPost={(postId) => setOpenPostId(postId)}
                 onToggleLike={handleToggleLike}
                 onDeletePost={handleDeletePost}

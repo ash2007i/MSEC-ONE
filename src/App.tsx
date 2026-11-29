@@ -75,6 +75,7 @@ import {
 import type { ReportablePerson, SettingsRoute } from "./settings/ui";
 import type { ActiveChatTarget } from "./messaging/Messaging";
 import { useAuth } from "./backend/AuthContext";
+import { completeOAuthCallbackUrl } from "./backend/auth";
 import { supabase } from "./backend/supabase";
 import {
   getUnreadNotificationCount,
@@ -1172,7 +1173,15 @@ function MapScreen({
   const leafletMapRef = useRef<any>(null);
   const activeMarkersRef = useRef<any[]>([]);
   const autoPromptedRef = useRef(false);
+  const mountedRef = useRef(true);
   const pendingCenterRef = useRef<Coordinates | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const filteredMarkers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1352,14 +1361,16 @@ function MapScreen({
     autoPromptedRef.current = true;
     void (async () => {
       const granted = await requestLocationPermissionOnly();
-      if (!granted) return;
+      if (!granted || !mountedRef.current) return;
       try {
         const saved = await updateLiveLocationWithLabel({ isSharing: true });
+        if (!mountedRef.current) return;
         const center = { lat: saved.latitude, lng: saved.longitude };
         await onEnableLocation(true, true);
         await onRefreshMarkers(center);
-        panToCenter(center);
+        if (mountedRef.current) panToCenter(center);
       } catch (err) {
+        if (!mountedRef.current) return;
         const msg = extractErrorMessage(err, "");
         if (msg) setMapNote(msg);
       }
@@ -1425,6 +1436,13 @@ function MapScreen({
     setLocating(true);
     setMapNote(null);
     try {
+      const granted = await requestLocationPermissionOnly();
+      if (!granted) {
+        setMapNote(
+          "Location permission denied. Enable location access for MSGI One in phone settings.",
+        );
+        return;
+      }
       const saved = await updateLiveLocationWithLabel({ isSharing: true });
       const center = { lat: saved.latitude, lng: saved.longitude };
       await onEnableLocation(true, true);
@@ -2771,6 +2789,8 @@ export default function App({
   const [exitHint, setExitHint] = useState(false);
   const lastBackPressRef = useRef(0);
   const backHandlerRef = useRef<() => void>(() => {});
+  const refreshProfileRef = useRef(refreshProfile);
+  refreshProfileRef.current = refreshProfile;
 
   const [account, setAccount] = useState(signedInAccount);
   const currentAlumniId: AlumniId = account.id;
@@ -3097,6 +3117,13 @@ export default function App({
       try {
         if (!skipGps) {
           if (nextVisible) {
+            const granted = await requestLocationPermissionOnly();
+            if (!granted) {
+              setLocationError(
+                "Location permission is required to appear on the Alumni Map.",
+              );
+              return;
+            }
             await updateLiveLocationWithLabel({ isSharing: true });
           } else {
             await setLocationSharing(false);
@@ -3283,6 +3310,16 @@ export default function App({
 
     const handleIncomingUrl = (rawUrl?: string) => {
       if (!rawUrl) return;
+      if (rawUrl.startsWith("msgione://auth")) {
+        void completeOAuthCallbackUrl(rawUrl)
+          .then((handled) => {
+            if (handled) void refreshProfileRef.current();
+          })
+          .catch((err) => {
+            console.error("OAuth callback error:", err);
+          });
+        return;
+      }
       try {
         const parsed = new URL(rawUrl);
         const id = parseSharedProfileId(parsed.search);
@@ -3706,6 +3743,8 @@ export default function App({
         onProfile={() => setScreen("profile")}
         focusPostId={feedTarget}
         onCreationChange={setFeedCreationOpen}
+        communityPreferences={settings.community}
+        onOpenCommunityPreferences={() => openSettings("community")}
       />
     );
   else if (screen === "inbox")

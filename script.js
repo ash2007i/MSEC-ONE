@@ -1,5 +1,5 @@
 /* BLUEPRINT-JS-START */
-// 🚀 Auto-generado para typescript: 11/29/2026, 6:35:28 PM
+// 🚀 Auto-generado para typescript: 11/29/2026, 8:23:41 PM
 
 'use strict';
 
