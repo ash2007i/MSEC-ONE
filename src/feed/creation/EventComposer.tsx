@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Icon } from "../../ui/chrome";
-import { Button, InlineMessage, SelectField, TextAreaField, TextField } from "../../settings/ui";
-import { CreationHeader, LocalMedia, PreviewNote } from "./ui";
+import {
+  Button,
+  InlineMessage,
+  SelectField,
+  TextAreaField,
+  TextField,
+} from "../../settings/ui";
+import { CreationHeader, useLocalFileUrl } from "./ui";
 import {
   emptyEvent,
   eventErrors,
@@ -10,6 +16,39 @@ import {
   type EventDraft,
   type FeedPreview,
 } from "./model";
+
+function EventCoverBanner({
+  file,
+  height = 176,
+}: {
+  file: File;
+  height?: number;
+}) {
+  const url = useLocalFileUrl(file);
+  if (!url) return null;
+  return (
+    <div
+      style={{
+        width: "100%",
+        height: `${height}px`,
+        borderRadius: "16px",
+        overflow: "hidden",
+        background: "#0b1f45",
+      }}
+    >
+      <img
+        src={url}
+        alt={file.name}
+        style={{
+          width: "100%",
+          height: "100%",
+          objectFit: "cover",
+          display: "block",
+        }}
+      />
+    </div>
+  );
+}
 
 export function EventComposer({
   draft,
@@ -32,17 +71,25 @@ export function EventComposer({
   const mounted = useRef(true);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
+
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
     };
   }, []);
+
   useEffect(() => {
-    if (attempt) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+    if (attempt)
+      form.current
+        ?.querySelector<HTMLElement>('[aria-invalid="true"]')
+        ?.focus();
   }, [attempt]);
+
   const timezones = useMemo(() => {
-    const api = Intl as typeof Intl & { supportedValuesOf?: (key: "timeZone") => string[] };
+    const api = Intl as typeof Intl & {
+      supportedValuesOf?: (key: "timeZone") => string[];
+    };
     return [
       ...new Set([
         "UTC",
@@ -57,10 +104,12 @@ export function EventComposer({
       ]),
     ];
   }, []);
+
   const errors = eventErrors(draft);
   const show = (key: keyof EventDraft) => (attempt ? errors[key] : undefined);
   const set = <K extends keyof EventDraft>(key: K, value: EventDraft[K]) =>
     setDraft({ ...draft, [key]: value });
+
   async function addCover(file: File) {
     const request = ++coverRequest.current;
     if (
@@ -83,28 +132,35 @@ export function EventComposer({
         image.src = url;
       });
       if (!mounted.current || request !== coverRequest.current) return;
-      if (width < 480) setCoverError("Choose an image at least 480 pixels wide.");
+      if (width < 480)
+        setCoverError("Choose an image at least 480 pixels wide.");
       else setDraft({ ...latestDraft.current, cover: file });
     } catch {
       if (mounted.current && request === coverRequest.current)
-        setCoverError("This image could not be read. Please choose another file.");
+        setCoverError(
+          "This image could not be read. Please choose another file.",
+        );
     } finally {
       URL.revokeObjectURL(url);
-      if (mounted.current && request === coverRequest.current) setCoverBusy(false);
+      if (mounted.current && request === coverRequest.current)
+        setCoverBusy(false);
     }
   }
+
   function next(event: FormEvent) {
     event.preventDefault();
     setAttempt((value) => value + 1);
-    if (coverBusy || coverError || Object.keys(eventErrors(draft)).length) return;
+    if (coverBusy || coverError || Object.keys(eventErrors(draft)).length)
+      return;
     setReview(true);
   }
+
   if (review)
     return (
       <main className="screen fc-screen">
         <CreationHeader title="Review event" onBack={() => setReview(false)} />
         <div className="fc-event-review">
-          {draft.cover && <LocalMedia file={draft.cover} />}
+          {draft.cover && <EventCoverBanner file={draft.cover} height={190} />}
           <p className="eyebrow">
             {draft.type} · {draft.format}
           </p>
@@ -129,8 +185,9 @@ export function EventComposer({
               </div>
             )}
           </dl>
-          {draft.description && <p className="fc-review-description">{draft.description}</p>}
-          <PreviewNote />
+          {draft.description && (
+            <p className="fc-review-description">{draft.description}</p>
+          )}
           {Object.keys(errors).length > 0 && (
             <InlineMessage tone="error">
               The event dates are no longer valid. Go back to update them.
@@ -149,7 +206,7 @@ export function EventComposer({
                 id: crypto.randomUUID(),
                 kind: "event",
                 text: draft.name,
-                files: draft.cover ? [draft.cover] : [],
+                files: [],
                 audience: "MSGI alumni",
                 comments: "Anyone",
                 collaborators: [],
@@ -160,14 +217,19 @@ export function EventComposer({
               setDraft(emptyEvent());
             }}
           >
-            Add event preview to Feed
+            Publish Event
           </Button>
-          <Button variant="ghost" className="set-button--block" onClick={() => setReview(false)}>
+          <Button
+            variant="ghost"
+            className="set-button--block"
+            onClick={() => setReview(false)}
+          >
             Edit event
           </Button>
         </div>
       </main>
     );
+
   return (
     <main className="screen fc-screen fc-event-screen">
       <form ref={form} onSubmit={next} noValidate>
@@ -181,18 +243,61 @@ export function EventComposer({
           }
         />
         <div className="fc-cover">
-          {draft.cover && <LocalMedia file={draft.cover} />}
-          <Button
-            variant="ghost"
-            className="fc-cover-upload"
-            busy={coverBusy}
-            aria-label={coverBusy ? "Checking cover image" : undefined}
-            onClick={() => coverInput.current?.click()}
-          >
-            <Icon name="image" size={27} />
-            <b>{draft.cover ? "Change cover image" : "Upload cover image"}</b>
-            <small>Minimum width 480 pixels, 16:9 recommended</small>
-          </Button>
+          {draft.cover ? (
+            <div
+              style={{
+                width: "100%",
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+              }}
+            >
+              <EventCoverBanner file={draft.cover} height={176} />
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "8px",
+                }}
+              >
+                <small style={{ color: "var(--muted)", fontSize: "12px" }}>
+                  Header banner ready · {draft.cover.name}
+                </small>
+                <div style={{ display: "flex", gap: "6px" }}>
+                  <Button
+                    variant="ghost"
+                    className="set-button--compact"
+                    onClick={() => coverInput.current?.click()}
+                  >
+                    Change
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    className="set-button--compact"
+                    onClick={() => {
+                      set("cover", null);
+                      setCoverError("");
+                    }}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <Button
+              variant="ghost"
+              className="fc-cover-upload"
+              busy={coverBusy}
+              aria-label={coverBusy ? "Checking cover image" : undefined}
+              onClick={() => coverInput.current?.click()}
+            >
+              <Icon name="image" size={27} />
+              <b>Upload event header image</b>
+              <small>Minimum width 480 pixels, 16:9 recommended</small>
+            </Button>
+          )}
           <input
             ref={coverInput}
             type="file"
@@ -205,20 +310,11 @@ export function EventComposer({
               event.target.value = "";
             }}
           />
-          {draft.cover && (
-            <Button
-              variant="ghost"
-              onClick={() => {
-                set("cover", null);
-                setCoverError("");
-              }}
-            >
-              Remove cover image
-            </Button>
-          )}
         </div>
         <div className="fc-event-fields">
-          {coverError && <InlineMessage tone="error">{coverError}</InlineMessage>}
+          {coverError && (
+            <InlineMessage tone="error">{coverError}</InlineMessage>
+          )}
           <fieldset className="fc-event-type">
             <legend>Event type</legend>
             {(["Online", "In person"] as const).map((type) => (
@@ -331,7 +427,6 @@ export function EventComposer({
             placeholder="Tell attendees what to expect"
             onChange={(event) => set("description", event.target.value)}
           />
-          <PreviewNote />
         </div>
       </form>
     </main>

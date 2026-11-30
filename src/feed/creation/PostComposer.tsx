@@ -1,8 +1,14 @@
 import { useRef, useState } from "react";
 import { Avatar, Icon, type AvatarPerson } from "../../ui/chrome";
 import { Button, InlineMessage, TextField } from "../../settings/ui";
-import { ActionIcon, CreationSheet, LocalMedia, PreviewNote } from "./ui";
-import { attachmentError, emptyPost, postError, type FeedPreview, type PostDraft } from "./model";
+import { ActionIcon, CreationSheet, LocalMedia } from "./ui";
+import {
+  attachmentError,
+  emptyPost,
+  postError,
+  type FeedPreview,
+  type PostDraft,
+} from "./model";
 
 type Sheet =
   | "settings"
@@ -36,7 +42,9 @@ export function PostComposer({
   onPreview: (post: FeedPreview) => void;
   initialAttachments?: boolean;
 }) {
-  const [sheet, setSheet] = useState<Sheet>(initialAttachments ? "attachments" : null);
+  const [sheet, setSheet] = useState<Sheet>(
+    initialAttachments ? "attachments" : null,
+  );
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [schedule, setSchedule] = useState(draft.scheduledAt);
@@ -48,7 +56,12 @@ export function PostComposer({
     setDraft({ ...draft, [key]: value });
   const invalid = postError(draft);
   const requestClose = () => {
-    if (draft.text || draft.files.length || draft.collaborators.length || draft.scheduledAt)
+    if (
+      draft.text ||
+      draft.files.length ||
+      draft.collaborators.length ||
+      draft.scheduledAt
+    )
       setSheet("close");
     else onClose();
   };
@@ -79,7 +92,11 @@ export function PostComposer({
     subtitle: string,
     next: Sheet,
   ) => (
-    <Button variant="ghost" className="fc-setting-row" onClick={() => setSheet(next)}>
+    <Button
+      variant="ghost"
+      className="fc-setting-row"
+      onClick={() => setSheet(next)}
+    >
       <span className="fc-setting-icon">
         <Icon name={icon} />
       </span>
@@ -93,11 +110,19 @@ export function PostComposer({
   return (
     <main className="screen fc-screen fc-post-screen">
       <header className="fc-post-header">
-        <ActionIcon name="close" label="Close post composer" onClick={requestClose} />
+        <ActionIcon
+          name="close"
+          label="Close post composer"
+          onClick={requestClose}
+        />
         <div className="fc-author">
           <Avatar person={profile} size="sm" />
           <div>
-            <Button variant="ghost" className="fc-audience" onClick={() => setSheet("settings")}>
+            <Button
+              variant="ghost"
+              className="fc-audience"
+              onClick={() => setSheet("settings")}
+            >
               {draft.audience}
               <Icon name="chevron" size={12} />
             </Button>
@@ -172,40 +197,19 @@ export function PostComposer({
         </div>
       )}
       {draft.partnership && (
-        <p className="fc-schedule-summary">Brand partnership disclosure enabled</p>
+        <p className="fc-schedule-summary">
+          Brand partnership disclosure enabled
+        </p>
       )}
       {error && <InlineMessage tone="error">{error}</InlineMessage>}
-      <PreviewNote />
-      <footer className="fc-post-footer">
-        <div>
-          <ActionIcon
-            name="image"
-            label="Add image or video"
-            onClick={() => chooseFile("image/jpeg,image/png,image/webp,video/mp4,video/webm")}
-          />
-          <ActionIcon
-            name="plus"
-            label="More attachments"
-            onClick={() => setSheet("attachments")}
-          />
-        </div>
-      </footer>
-      <input
-        ref={input}
-        className="set-visually-hidden"
-        tabIndex={-1}
-        type="file"
-        multiple
-        accept={accept}
-        onChange={(event) => {
-          addFiles(Array.from(event.target.files ?? []));
-          event.target.value = "";
-        }}
-      />
 
       {sheet === "settings" && (
         <CreationSheet title="Post settings" onClose={() => setSheet(null)}>
-          <Button variant="ghost" className="fc-setting-row" onClick={() => setSheet("profile")}>
+          <Button
+            variant="ghost"
+            className="fc-setting-row"
+            onClick={() => setSheet("profile")}
+          >
             <Avatar person={profile} size="sm" />
             <span>
               <b>{profile.name}</b>
@@ -213,11 +217,18 @@ export function PostComposer({
             <Icon name="chevron" size={16} />
           </Button>
           {row("globe", "Who can see your post?", draft.audience, "audience")}
-          {row("globe", "Who can comment on your post?", draft.comments, "comments")}
+          {row(
+            "globe",
+            "Who can comment on your post?",
+            draft.comments,
+            "comments",
+          )}
           {row(
             "users",
             "Add collaborators",
-            draft.collaborators.length ? draft.collaborators.join(", ") : "Invite members or pages",
+            draft.collaborators.length
+              ? draft.collaborators.join(", ")
+              : "Invite members or pages",
             "collaborators",
           )}
           <div className="fc-partnership">
@@ -235,7 +246,10 @@ export function PostComposer({
               onClick={() => set("partnership", !draft.partnership)}
             >
               <span>{draft.partnership ? "On" : "Off"}</span>
-              <span className={`toggle ${draft.partnership ? "on" : ""}`} aria-hidden>
+              <span
+                className={`toggle ${draft.partnership ? "on" : ""}`}
+                aria-hidden
+              >
                 <span />
               </span>
             </Button>
@@ -244,12 +258,18 @@ export function PostComposer({
       )}
       {(sheet === "audience" || sheet === "comments") && (
         <CreationSheet
-          title={sheet === "audience" ? "Who can see your post?" : "Who can comment on your post?"}
+          title={
+            sheet === "audience"
+              ? "Who can see your post?"
+              : "Who can comment on your post?"
+          }
           onClose={() => setSheet("settings")}
         >
           <div
             role="radiogroup"
-            aria-label={sheet === "audience" ? "Post audience" : "Comment permissions"}
+            aria-label={
+              sheet === "audience" ? "Post audience" : "Comment permissions"
+            }
           >
             {(sheet === "audience" ? audiences : permissions).map((option) => (
               <Button
@@ -257,17 +277,25 @@ export function PostComposer({
                 variant="ghost"
                 className="fc-setting-row"
                 role="radio"
-                aria-checked={(sheet === "audience" ? draft.audience : draft.comments) === option}
+                aria-checked={
+                  (sheet === "audience" ? draft.audience : draft.comments) ===
+                  option
+                }
                 onClick={() => {
                   set(sheet === "audience" ? "audience" : "comments", option);
                   setSheet("settings");
                 }}
               >
-                <Icon name={option === "Only me" || option === "No one" ? "lock" : "globe"} />
+                <Icon
+                  name={
+                    option === "Only me" || option === "No one"
+                      ? "lock"
+                      : "globe"
+                  }
+                />
                 <span>{option}</span>
-                {(sheet === "audience" ? draft.audience : draft.comments) === option && (
-                  <Icon name="check" size={18} />
-                )}
+                {(sheet === "audience" ? draft.audience : draft.comments) ===
+                  option && <Icon name="check" size={18} />}
               </Button>
             ))}
           </div>
@@ -282,9 +310,13 @@ export function PostComposer({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
-          <p className="fc-note">Selections are part of this draft; no invitations are sent.</p>
+          <p className="fc-note">
+            Selections are part of this draft; no invitations are sent.
+          </p>
           {members
-            .filter((member) => member.name.toLowerCase().includes(query.toLowerCase()))
+            .filter((member) =>
+              member.name.toLowerCase().includes(query.toLowerCase()),
+            )
             .map((member) => (
               <Button
                 key={member.name}
@@ -295,26 +327,33 @@ export function PostComposer({
                   set(
                     "collaborators",
                     draft.collaborators.includes(member.name)
-                      ? draft.collaborators.filter((name) => name !== member.name)
+                      ? draft.collaborators.filter(
+                          (name) => name !== member.name,
+                        )
                       : [...draft.collaborators, member.name],
                   )
                 }
               >
                 <Avatar person={member} size="sm" />
                 <span>{member.name}</span>
-                {draft.collaborators.includes(member.name) && <Icon name="check" />}
+                {draft.collaborators.includes(member.name) && (
+                  <Icon name="check" />
+                )}
               </Button>
             ))}
-          {!members.some((member) => member.name.toLowerCase().includes(query.toLowerCase())) && (
-            <p className="fc-note">No members match this search.</p>
-          )}
+          {!members.some((member) =>
+            member.name.toLowerCase().includes(query.toLowerCase()),
+          ) && <p className="fc-note">No members match this search.</p>}
           <Button className="set-button--block" onClick={() => setSheet(null)}>
             Done
           </Button>
         </CreationSheet>
       )}
       {sheet === "schedule" && (
-        <CreationSheet title="Schedule your post" onClose={() => setSheet(null)}>
+        <CreationSheet
+          title="Schedule your post"
+          onClose={() => setSheet(null)}
+        >
           <TextField
             id="fc-post-schedule"
             type="datetime-local"
@@ -323,13 +362,16 @@ export function PostComposer({
             onChange={(event) => setSchedule(event.target.value)}
           />
           <p className="fc-note">
-            Your device timezone: {Intl.DateTimeFormat().resolvedOptions().timeZone}. This creates a
+            Your device timezone:{" "}
+            {Intl.DateTimeFormat().resolvedOptions().timeZone}. This creates a
             scheduled preview, not an automatic publication.
           </p>
           {schedule &&
             (!Number.isFinite(new Date(schedule).getTime()) ||
               new Date(schedule).getTime() <= Date.now()) && (
-              <InlineMessage tone="error">Choose a future date and time.</InlineMessage>
+              <InlineMessage tone="error">
+                Choose a future date and time.
+              </InlineMessage>
             )}
           <Button
             className="set-button--block"
@@ -384,17 +426,20 @@ export function PostComposer({
             <Icon name="file" />
             Add a PDF
           </Button>
-          <p className="fc-note">Up to 5 files, 25 MB each. Files stay on this device.</p>
+          <p className="fc-note">
+            Up to 5 files, 25 MB each. Files stay on this device.
+          </p>
         </CreationSheet>
       )}
       {sheet === "improve" && (
         <CreationSheet title="Improve your post" onClose={() => setSheet(null)}>
           <p className="fc-note">
-            Start with your main idea, add useful context and finish with a clear question or
-            invitation.
+            Start with your main idea, add useful context and finish with a
+            clear question or invitation.
           </p>
           <p className="fc-note">
-            This local tool tidies spacing only; it does not generate text or contact an AI service.
+            This local tool tidies spacing only; it does not generate text or
+            contact an AI service.
           </p>
           <Button
             className="set-button--block"
@@ -415,10 +460,14 @@ export function PostComposer({
         </CreationSheet>
       )}
       {sheet === "partnership" && (
-        <CreationSheet title="Brand Partnership" onClose={() => setSheet("settings")}>
+        <CreationSheet
+          title="Brand Partnership"
+          onClose={() => setSheet("settings")}
+        >
           <p className="fc-note">
-            Enable this disclosure when your post includes a paid or sponsored partnership. The
-            setting is included in your preview; it does not contact or notify a brand.
+            Enable this disclosure when your post includes a paid or sponsored
+            partnership. The setting is included in your preview; it does not
+            contact or notify a brand.
           </p>
         </CreationSheet>
       )}
@@ -434,13 +483,17 @@ export function PostComposer({
       {sheet === "close" && (
         <CreationSheet title="Leave this post?" onClose={() => setSheet(null)}>
           <p className="fc-note">
-            Your draft can stay here while you explore other creation options. Leaving Feed or
-            reloading clears local drafts.
+            Your draft can stay here while you explore other creation options.
+            Leaving Feed or reloading clears local drafts.
           </p>
           <Button className="set-button--block" onClick={() => setSheet(null)}>
             Keep editing
           </Button>
-          <Button variant="secondary" className="set-button--block" onClick={onClose}>
+          <Button
+            variant="secondary"
+            className="set-button--block"
+            onClick={onClose}
+          >
             Keep draft and close
           </Button>
           <Button

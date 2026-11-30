@@ -118,9 +118,13 @@ import {
   createMentorshipRequest,
   getEvents,
   getMyEventRegistrations,
+  getMyMentorshipRequests,
   getOpportunities,
   registerForEvent,
+  updateMentorshipStatus,
   type AlumniEvent,
+  type EventAttendeeDetails,
+  type MentorshipRequest,
   type Opportunity,
 } from "./backend/opportunities";
 import {
@@ -508,7 +512,8 @@ function HomeScreen({
   opportunities,
   events,
   registeredEventIds,
-  onToggleEventRsvp,
+  rsvpNotice,
+  onRequestEventRsvp,
 }: {
   navigate: (s: Screen) => void;
   openPerson: (userId: string) => void;
@@ -520,7 +525,8 @@ function HomeScreen({
   opportunities: Opportunity[];
   events: AlumniEvent[];
   registeredEventIds: Set<string>;
-  onToggleEventRsvp: (eventId: string) => Promise<void>;
+  rsvpNotice?: string | null;
+  onRequestEventRsvp: (ev: AlumniEvent) => Promise<void>;
 }) {
   const [rsvpBusy, setRsvpBusy] = useState(false);
   const firstName = (profile.name || "Member").trim().split(/\s+/)[0];
@@ -537,7 +543,14 @@ function HomeScreen({
   );
 
   const featuredOpportunity = opportunities[0] ?? null;
-  const upcomingEvent = events[0] ?? null;
+  const upcomingEvent = useMemo(() => {
+    const cutoff = Date.now() - 3600_000;
+    return (
+      events.find((e) => new Date(e.start_time).getTime() >= cutoff) ??
+      events[0] ??
+      null
+    );
+  }, [events]);
   const upcomingParts = upcomingEvent
     ? formatEventDateParts(upcomingEvent.start_time)
     : null;
@@ -549,7 +562,7 @@ function HomeScreen({
     if (!upcomingEvent || rsvpBusy) return;
     setRsvpBusy(true);
     try {
-      await onToggleEventRsvp(upcomingEvent.id);
+      await onRequestEventRsvp(upcomingEvent);
     } finally {
       setRsvpBusy(false);
     }
@@ -590,6 +603,12 @@ function HomeScreen({
         </div>
       </div>
       <div className="content home-content">
+        {rsvpNotice && (
+          <div className="success-banner" role="status">
+            <Icon name="check" size={16} />
+            <span>{rsvpNotice}</span>
+          </div>
+        )}
         <GlassPanel className="focus-board">
           <SectionHead
             title="Alumni in focus"
@@ -693,33 +712,61 @@ function HomeScreen({
             onClick={openEvents}
           />
           {upcomingEvent && upcomingParts ? (
-            <article className="event-card">
-              <div className="date-block">
-                <strong>{upcomingParts.day}</strong>
-                <span>{upcomingParts.month}</span>
-              </div>
-              <div className="event-info">
-                <p className="eyebrow">
-                  {(upcomingEvent.event_type || "MSGI EVENT").toUpperCase()}
-                </p>
-                <h3>{upcomingEvent.title}</h3>
-                <span>
-                  <Icon name="pin" size={14} />{" "}
-                  {upcomingEvent.is_online
-                    ? "Online"
-                    : upcomingEvent.venue || "MSGI Campus"}{" "}
-                  · {upcomingParts.time}
-                </span>
-                <div>
-                  <b>{isGoing ? "You’re registered" : "Open for RSVP"}</b>
-                  <button
-                    className={isGoing ? "rsvped" : ""}
-                    disabled={rsvpBusy}
-                    onClick={handleRsvp}
-                  >
-                    {isGoing ? "Going" : "RSVP"}
-                    {isGoing && <Icon name="check" size={14} />}
-                  </button>
+            <article
+              className="event-card"
+              style={
+                upcomingEvent.cover_image_url
+                  ? { flexDirection: "column", padding: 0, overflow: "hidden" }
+                  : undefined
+              }
+            >
+              {upcomingEvent.cover_image_url && (
+                <div
+                  style={{
+                    width: "100%",
+                    height: "136px",
+                    backgroundImage: `linear-gradient(180deg, rgba(7, 22, 47, 0.14), rgba(7, 22, 47, 0.64)), url(${upcomingEvent.cover_image_url})`,
+                    backgroundSize: "cover",
+                    backgroundPosition: "center",
+                  }}
+                />
+              )}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: "16px",
+                  width: "100%",
+                  padding: upcomingEvent.cover_image_url ? "16px" : 0,
+                }}
+              >
+                <div className="date-block">
+                  <strong>{upcomingParts.day}</strong>
+                  <span>{upcomingParts.month}</span>
+                </div>
+                <div className="event-info">
+                  <p className="eyebrow">
+                    {(upcomingEvent.event_type || "MSGI EVENT").toUpperCase()}
+                  </p>
+                  <h3>{upcomingEvent.title}</h3>
+                  <span>
+                    <Icon name="pin" size={14} />{" "}
+                    {upcomingEvent.is_online
+                      ? "Online"
+                      : upcomingEvent.venue || "MSGI Campus"}{" "}
+                    · {upcomingParts.time}
+                  </span>
+                  <div>
+                    <b>{isGoing ? "You’re registered" : "Open for RSVP"}</b>
+                    <button
+                      className={isGoing ? "rsvped" : ""}
+                      disabled={rsvpBusy}
+                      onClick={() => void handleRsvp()}
+                    >
+                      {isGoing ? "Going" : "RSVP"}
+                      {isGoing && <Icon name="check" size={14} />}
+                    </button>
+                  </div>
                 </div>
               </div>
             </article>
@@ -886,7 +933,7 @@ function DirectoryScreen({
         {loading ? (
           <div className="empty-state">
             <h3>Loading directory…</h3>
-            <p>Fetching live MSGI alumni profiles from Supabase.</p>
+            <p>Fetching MSGI alumni profiles.</p>
           </div>
         ) : (
           <div className="directory-list">
@@ -1165,6 +1212,10 @@ function MapScreen({
   );
   const [locating, setLocating] = useState(false);
   const [mapNote, setMapNote] = useState<string | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [maxDistanceKm, setMaxDistanceKm] = useState<string>("");
+  const [cityFilter, setCityFilter] = useState<string>("");
   const [engine, setEngine] = useState<"google" | "leaflet" | "loading">(
     "loading",
   );
@@ -1183,15 +1234,47 @@ function MapScreen({
     };
   }, []);
 
+  const availableCities = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          markers
+            .map((m) => (m.city || m.locationLabel || "").trim())
+            .filter(Boolean),
+        ),
+      ).sort(),
+    [markers],
+  );
+
+  const activeFilterCount =
+    (verifiedOnly ? 1 : 0) + (maxDistanceKm ? 1 : 0) + (cityFilter ? 1 : 0);
+
   const filteredMarkers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return markers;
-    return markers.filter((m) =>
-      `${m.fullName} ${m.city ?? ""} ${m.locationLabel ?? ""} ${m.company ?? ""}`
+    const maxKm = maxDistanceKm ? Number(maxDistanceKm) : null;
+    return markers.filter((m) => {
+      if (verifiedOnly && !m.isVerified) return false;
+      if (
+        cityFilter &&
+        !(m.city || m.locationLabel || "")
+          .toLowerCase()
+          .includes(cityFilter.toLowerCase())
+      ) {
+        return false;
+      }
+      if (
+        maxKm !== null &&
+        typeof m.distanceKm === "number" &&
+        m.distanceKm > maxKm
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return `${m.fullName} ${m.city ?? ""} ${m.locationLabel ?? ""} ${m.company ?? ""}`
         .toLowerCase()
-        .includes(q),
-    );
-  }, [markers, search]);
+        .includes(q);
+    });
+  }, [markers, search, verifiedOnly, cityFilter, maxDistanceKm]);
 
   // Card stays closed until a pin is explicitly tapped
   const selected = selectedId
@@ -1475,11 +1558,26 @@ function MapScreen({
             <div className="map-title-row">
               <h1>Alumni map</h1>
               <button
+                type="button"
                 className="icon-button"
-                onClick={() => void onRefreshMarkers()}
-                aria-label="Refresh alumni locations"
+                style={{ position: "relative" }}
+                onClick={() => setFilterOpen(true)}
+                aria-label="Filter alumni on map"
               >
                 <Icon name="sliders" />
+                {activeFilterCount > 0 && (
+                  <span
+                    style={{
+                      position: "absolute",
+                      top: "6px",
+                      right: "6px",
+                      width: "8px",
+                      height: "8px",
+                      borderRadius: "50%",
+                      background: "var(--premium-gold)",
+                    }}
+                  />
+                )}
               </button>
             </div>
           </div>
@@ -1694,6 +1792,116 @@ function MapScreen({
           )}
         </article>
       </div>
+
+      {filterOpen && (
+        <div className="sheet-backdrop" onClick={() => setFilterOpen(false)}>
+          <section
+            className="bottom-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Map filters"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sheet-handle" />
+            <div className="sheet-head">
+              <div>
+                <p className="eyebrow">MAP FILTERS</p>
+                <h2>Filter alumni pins</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFilterOpen(false)}
+                aria-label="Close map filters"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+
+            <label>
+              City / Area
+              <select
+                value={cityFilter}
+                onChange={(e) => setCityFilter(e.target.value)}
+              >
+                <option value="">All cities</option>
+                {availableCities.map((city) => (
+                  <option key={city} value={city}>
+                    {city}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              Distance radius
+              <select
+                value={maxDistanceKm}
+                onChange={(e) => setMaxDistanceKm(e.target.value)}
+              >
+                <option value="">Any distance</option>
+                <option value="5">Within 5 km</option>
+                <option value="10">Within 10 km</option>
+                <option value="25">Within 25 km</option>
+                <option value="50">Within 50 km</option>
+              </select>
+            </label>
+
+            <label className="check-row">
+              <span>
+                <Icon name="shield" />
+                Verified alumni only
+              </span>
+              <input
+                type="checkbox"
+                checked={verifiedOnly}
+                onChange={(e) => setVerifiedOnly(e.target.checked)}
+              />
+            </label>
+
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: "10px",
+                marginBottom: "10px",
+              }}
+            >
+              <button
+                type="button"
+                className="google-auth-button"
+                style={{ marginTop: 0 }}
+                onClick={() => {
+                  setVerifiedOnly(false);
+                  setMaxDistanceKm("");
+                  setCityFilter("");
+                }}
+              >
+                Reset filters
+              </button>
+              <button
+                type="button"
+                className="google-auth-button"
+                style={{ marginTop: 0 }}
+                onClick={() => {
+                  void onRefreshMarkers();
+                  setFilterOpen(false);
+                }}
+              >
+                Refresh pins
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="primary-button"
+              onClick={() => setFilterOpen(false)}
+            >
+              Show {filteredMarkers.length} pin
+              {filteredMarkers.length === 1 ? "" : "s"}
+            </button>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
@@ -1923,25 +2131,33 @@ function ProfileScreen({
 
 function PersonProfile({
   userId,
+  currentUserId,
   directoryPeople,
+  mentorshipRequests,
   socialLinks,
   onBack,
+  onSendConnection,
+  onAcceptConnection,
   onMessageUser,
 }: {
   userId: string;
+  currentUserId: string | null;
   directoryPeople: DirectoryPerson[];
+  mentorshipRequests: MentorshipRequest[];
   socialLinks?: SocialLinks;
   onBack: () => void;
+  onSendConnection: (targetUserId: string) => Promise<void>;
+  onAcceptConnection: (requestId: string) => Promise<void>;
   onMessageUser: (userId: string) => Promise<void>;
 }) {
   const cached = directoryPeople.find((x) => x.userId === userId) ?? null;
   const [loaded, setLoaded] = useState<DirectoryPerson | null>(cached);
   const [loading, setLoading] = useState(!cached);
-  const [connected, setConnected] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    setActionMsg(null);
     if (cached) {
       setLoaded(cached);
       setLoading(false);
@@ -1974,6 +2190,29 @@ function PersonProfile({
     };
   }, [userId, cached]);
 
+  const relation = useMemo(() => {
+    if (!currentUserId || currentUserId === userId) {
+      return { state: "self" as const, request: null };
+    }
+    const matching = mentorshipRequests.filter(
+      (r) =>
+        r.status !== "cancelled" &&
+        r.status !== "declined" &&
+        ((r.student_id === currentUserId && r.mentor_id === userId) ||
+          (r.mentor_id === currentUserId && r.student_id === userId)),
+    );
+    const acceptedReq = matching.find((r) => r.status === "accepted");
+    if (acceptedReq) {
+      return { state: "connected" as const, request: acceptedReq };
+    }
+    const activeReq = matching[0] ?? null;
+    if (!activeReq) return { state: "none" as const, request: null };
+    if (activeReq.student_id === currentUserId) {
+      return { state: "requested" as const, request: activeReq };
+    }
+    return { state: "incoming" as const, request: activeReq };
+  }, [mentorshipRequests, currentUserId, userId]);
+
   if (loading) {
     return (
       <div className="screen person-profile">
@@ -1999,19 +2238,23 @@ function PersonProfile({
   const p = loaded;
   const sharedLinks = getSharedSocialLinks(socialLinks);
 
-  const handleConnect = async () => {
-    if (connected || busy) return;
+  const handleConnectAction = async () => {
+    if (busy) return;
+    if (relation.state === "connected" || relation.state === "requested") {
+      return;
+    }
     setBusy(true);
     setActionMsg(null);
     try {
-      await createMentorshipRequest(
-        p.userId,
-        "Hi! I would love to connect on MSGI One.",
-      );
-      setConnected(true);
-      setActionMsg("Connection request sent.");
+      if (relation.state === "incoming" && relation.request) {
+        await onAcceptConnection(relation.request.id);
+        setActionMsg("You are now connected.");
+      } else {
+        await onSendConnection(p.userId);
+        setActionMsg("Connection request sent.");
+      }
     } catch (err) {
-      setActionMsg(extractErrorMessage(err, "Could not send request."));
+      setActionMsg(extractErrorMessage(err, "Could not update connection."));
     } finally {
       setBusy(false);
     }
@@ -2029,6 +2272,9 @@ function PersonProfile({
       setBusy(false);
     }
   };
+
+  const isConnectedOrRequested =
+    relation.state === "connected" || relation.state === "requested";
 
   return (
     <div className="screen person-profile">
@@ -2050,28 +2296,51 @@ function PersonProfile({
             {p.city}
             {p.institution ? ` · ${p.institution}` : ""}
           </small>
-          <div>
-            <button
-              className={connected ? "connected" : ""}
-              disabled={busy}
-              onClick={handleConnect}
-            >
-              {connected ? (
-                <>
-                  <Icon name="check" size={16} />
-                  Requested
-                </>
-              ) : (
-                "Connect"
-              )}
-            </button>
-            <button disabled={busy} onClick={handleMessage}>
-              <Icon name="message" size={16} />
-              Message
-            </button>
-          </div>
+          {relation.state !== "self" && (
+            <div className="person-card__actions">
+              <button
+                type="button"
+                className={isConnectedOrRequested ? "connected" : ""}
+                disabled={busy || isConnectedOrRequested}
+                onClick={() => void handleConnectAction()}
+              >
+                {relation.state === "connected" ? (
+                  <>
+                    <Icon name="check" size={15} />
+                    Connected
+                  </>
+                ) : relation.state === "requested" ? (
+                  <>
+                    <Icon name="check" size={15} />
+                    Requested
+                  </>
+                ) : relation.state === "incoming" ? (
+                  <>
+                    <Icon name="check" size={15} />
+                    Accept
+                  </>
+                ) : (
+                  "Connect"
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleMessage()}
+              >
+                <Icon name="message" size={15} />
+                Message
+              </button>
+            </div>
+          )}
           {actionMsg && (
-            <p style={{ marginTop: "0.5rem", fontSize: "0.85rem" }}>
+            <p
+              style={{
+                marginTop: "10px",
+                fontSize: "0.84rem",
+                color: "var(--muted)",
+              }}
+            >
               {actionMsg}
             </p>
           )}
@@ -2157,14 +2426,16 @@ function EventsScreen({
   events,
   opportunities,
   registeredEventIds,
-  onToggleEventRsvp,
+  rsvpNotice,
+  onRequestEventRsvp,
 }: {
   onBack: () => void;
   destination?: { type: "event" | "opportunity"; id: string } | null;
   events: AlumniEvent[];
   opportunities: Opportunity[];
   registeredEventIds: Set<string>;
-  onToggleEventRsvp: (eventId: string) => Promise<void>;
+  rsvpNotice?: string | null;
+  onRequestEventRsvp: (ev: AlumniEvent) => Promise<void>;
 }) {
   const [tab, setTab] = useState(
     destination?.type === "opportunity" ? "Opportunities" : "Events",
@@ -2181,12 +2452,12 @@ function EventsScreen({
     item?.focus({ preventScroll: true });
   }, [destination]);
 
-  const handleRsvp = async (eventId: string) => {
+  const handleRsvp = async (ev: AlumniEvent) => {
     if (busyId) return;
-    setBusyId(eventId);
+    setBusyId(ev.id);
     setFeedback(null);
     try {
-      await onToggleEventRsvp(eventId);
+      await onRequestEventRsvp(ev);
     } catch (err) {
       setFeedback(extractErrorMessage(err, "Could not update registration."));
     } finally {
@@ -2208,6 +2479,8 @@ function EventsScreen({
       setBusyId(null);
     }
   };
+
+  const bannerText = feedback || rsvpNotice;
 
   return (
     <div className="screen">
@@ -2239,10 +2512,10 @@ function EventsScreen({
               : "Your next move starts here."}
           </h1>
         </div>
-        {feedback && (
+        {bannerText && (
           <div className="success-banner" role="status">
-            <Icon name="info" size={16} />
-            {feedback}
+            <Icon name="check" size={16} />
+            <span>{bannerText}</span>
           </div>
         )}
         {tab === "Events" ? (
@@ -2256,6 +2529,15 @@ function EventsScreen({
               events.map((ev, index) => {
                 const parts = formatEventDateParts(ev.start_time);
                 const isGoing = registeredEventIds.has(ev.id);
+                const headerStyle = ev.cover_image_url
+                  ? {
+                      minHeight: "176px",
+                      backgroundImage: `linear-gradient(180deg, rgba(7, 22, 47, 0.2) 0%, rgba(7, 22, 47, 0.84) 100%), url(${ev.cover_image_url})`,
+                      backgroundSize: "cover",
+                      backgroundPosition: "center",
+                    }
+                  : undefined;
+
                 if (index === 0) {
                   return (
                     <article
@@ -2264,7 +2546,7 @@ function EventsScreen({
                       id={`network-${ev.id}`}
                       tabIndex={-1}
                     >
-                      <div className="event-visual">
+                      <div className="event-visual" style={headerStyle}>
                         <span>
                           {parts.day}
                           <br />
@@ -2288,7 +2570,7 @@ function EventsScreen({
                         <button
                           disabled={busyId === ev.id}
                           className={isGoing ? "success-button" : ""}
-                          onClick={() => void handleRsvp(ev.id)}
+                          onClick={() => void handleRsvp(ev)}
                         >
                           {isGoing ? (
                             <>
@@ -2305,34 +2587,81 @@ function EventsScreen({
                     </article>
                   );
                 }
+
                 return (
                   <article
                     className="simple-event"
                     key={ev.id}
                     id={`network-${ev.id}`}
                     tabIndex={-1}
+                    style={
+                      ev.cover_image_url
+                        ? {
+                            flexDirection: "column",
+                            alignItems: "stretch",
+                            padding: 0,
+                            overflow: "hidden",
+                            gap: 0,
+                          }
+                        : undefined
+                    }
                   >
-                    <div className="date-block">
-                      <strong>{parts.day}</strong>
-                      <span>{parts.month}</span>
-                    </div>
-                    <div>
-                      <p className="eyebrow">
-                        {(ev.event_type || "EVENT").toUpperCase()}
-                      </p>
-                      <h3>{ev.title}</h3>
-                      <span>
-                        {ev.is_online ? "Online" : ev.venue || "MSGI Campus"} ·{" "}
-                        {parts.time}
-                      </span>
-                    </div>
-                    <button
-                      disabled={busyId === ev.id}
-                      onClick={() => void handleRsvp(ev.id)}
-                      aria-label={isGoing ? "Cancel RSVP" : "RSVP to event"}
+                    {ev.cover_image_url && (
+                      <div
+                        style={{
+                          width: "100%",
+                          height: "132px",
+                          backgroundImage: `linear-gradient(180deg, rgba(7, 22, 47, 0.14), rgba(7, 22, 47, 0.58)), url(${ev.cover_image_url})`,
+                          backgroundSize: "cover",
+                          backgroundPosition: "center",
+                        }}
+                      />
+                    )}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "12px",
+                        width: "100%",
+                        padding: ev.cover_image_url ? "16px" : 0,
+                      }}
                     >
-                      <Icon name={isGoing ? "check" : "chevron"} />
-                    </button>
+                      <div className="date-block">
+                        <strong>{parts.day}</strong>
+                        <span>{parts.month}</span>
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <p className="eyebrow">
+                          {(ev.event_type || "EVENT").toUpperCase()}
+                        </p>
+                        <h3>{ev.title}</h3>
+                        <span>
+                          {ev.is_online ? "Online" : ev.venue || "MSGI Campus"}{" "}
+                          · {parts.time}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyId === ev.id}
+                        onClick={() => void handleRsvp(ev)}
+                        aria-label={isGoing ? "Cancel RSVP" : "RSVP to event"}
+                        style={{
+                          padding: "8px 12px",
+                          borderRadius: "10px",
+                          border: 0,
+                          background: isGoing
+                            ? "var(--navy)"
+                            : "var(--light-blue)",
+                          color: isGoing ? "var(--white)" : "var(--ink)",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          flexShrink: 0,
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {isGoing ? "Going ✓" : "RSVP"}
+                      </button>
+                    </div>
                   </article>
                 );
               })
@@ -2391,6 +2720,166 @@ function EventsScreen({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function EventRsvpModal({
+  event,
+  account,
+  onClose,
+  onSubmit,
+}: {
+  event: AlumniEvent;
+  account: UserSettings["account"];
+  onClose: () => void;
+  onSubmit: (details: EventAttendeeDetails) => Promise<void>;
+}) {
+  const [fullName, setFullName] = useState(account.fullName || "");
+  const [email, setEmail] = useState(account.email || "");
+  const [phone, setPhone] = useState(account.phone || "");
+  const [batch, setBatch] = useState(
+    account.graduationYear && account.graduationYear !== "—"
+      ? account.graduationYear
+      : "",
+  );
+  const [department, setDepartment] = useState(account.department || "");
+  const [notes, setNotes] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    if (!fullName.trim() || !email.trim() || !phone.trim() || !batch.trim()) {
+      setError(
+        "Please fill in your full name, email, phone number, and graduation year.",
+      );
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onSubmit({
+        full_name: fullName.trim(),
+        email: email.trim(),
+        phone: phone.trim(),
+        batch: batch.trim(),
+        department: department.trim() || "MSGI Alumni",
+        notes: notes.trim() || undefined,
+      });
+    } catch (err) {
+      setError(extractErrorMessage(err, "Could not complete registration."));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="sheet-backdrop" onClick={() => !submitting && onClose()}>
+      <section
+        className="bottom-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Register for ${event.title}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="sheet-handle" />
+        <div className="sheet-head">
+          <div>
+            <p className="eyebrow">EVENT REGISTRATION</p>
+            <h2>{event.title}</h2>
+          </div>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={onClose}
+            aria-label="Close registration form"
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+
+        {error && (
+          <div className="error-banner" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
+
+        <form onSubmit={(e) => void handleSubmit(e)} noValidate>
+          <label className="field">
+            <span>Full Name *</span>
+            <input
+              required
+              value={fullName}
+              disabled={submitting}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Enter your full name"
+            />
+          </label>
+          <label className="field">
+            <span>Email Address *</span>
+            <input
+              type="email"
+              required
+              value={email}
+              disabled={submitting}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="Enter your email"
+            />
+          </label>
+          <label className="field">
+            <span>Phone Number *</span>
+            <input
+              type="tel"
+              required
+              value={phone}
+              disabled={submitting}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="e.g. +91 98765 43210"
+            />
+          </label>
+          <div className="field-row">
+            <label>
+              <span>Graduation Year / Batch *</span>
+              <input
+                required
+                value={batch}
+                disabled={submitting}
+                onChange={(e) => setBatch(e.target.value)}
+                placeholder="e.g. 2025"
+              />
+            </label>
+            <label>
+              <span>Department</span>
+              <input
+                value={department}
+                disabled={submitting}
+                onChange={(e) => setDepartment(e.target.value)}
+                placeholder="e.g. CSE"
+              />
+            </label>
+          </div>
+          <label className="field">
+            <span>Notes (optional)</span>
+            <textarea
+              rows={2}
+              value={notes}
+              disabled={submitting}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Any questions or special requests"
+              style={{ minHeight: "74px" }}
+            />
+          </label>
+          <button
+            type="submit"
+            className="primary-button"
+            disabled={submitting}
+          >
+            {submitting ? "Confirming registration…" : "Confirm Registration"}
+          </button>
+        </form>
+      </section>
     </div>
   );
 }
@@ -2545,7 +3034,7 @@ function EditProfile({
         {saved && (
           <div className="success-banner" role="status">
             <Icon name="check" />
-            Profile updated in Supabase
+            Profile updated
           </div>
         )}
         {(hasSocialErrors || saveError) && (
@@ -2836,7 +3325,7 @@ export default function App({
     Record<AlumniId, SocialLinks>
   >({});
 
-  // Live Supabase data state
+  // Live backend data state
   const [directoryPeople, setDirectoryPeople] = useState<DirectoryPerson[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [directoryLoading, setDirectoryLoading] = useState(false);
@@ -2856,6 +3345,13 @@ export default function App({
   const [registeredEventIds, setRegisteredEventIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [mentorshipRequests, setMentorshipRequests] = useState<
+    MentorshipRequest[]
+  >([]);
+  const [rsvpModalEvent, setRsvpModalEvent] = useState<AlumniEvent | null>(
+    null,
+  );
+  const [rsvpNotice, setRsvpNotice] = useState<string | null>(null);
   const [locationBusy, setLocationBusy] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
 
@@ -2874,7 +3370,13 @@ export default function App({
     image: settings.account.avatar,
   };
 
-  // Hydrate live Supabase profile into settings.account and keep real session city synced
+  useEffect(() => {
+    if (!rsvpNotice) return;
+    const timer = window.setTimeout(() => setRsvpNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [rsvpNotice]);
+
+  // Hydrate live profile into settings.account and keep real session city synced
   useEffect(() => {
     if (!signedIn || !authUser) return;
     const primaryRec = academicRecords[0] ?? null;
@@ -2930,7 +3432,7 @@ export default function App({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signedIn, authUser?.id, authProfile, authDetails, academicRecords]);
 
-  // Load live Directory, Departments, Events, Opportunities, Map Markers & Inbox Unread Count
+  // Load live Directory, Departments, Events, Opportunities, Mentorship Requests, Map Markers & Inbox Unread Count
   const loadDirectoryData = useCallback(async () => {
     setDirectoryLoading(true);
     setDirectoryError(null);
@@ -2943,10 +3445,7 @@ export default function App({
       setDepartments(depts);
     } catch (err) {
       setDirectoryError(
-        extractErrorMessage(
-          err,
-          "Could not load alumni directory from Supabase.",
-        ),
+        extractErrorMessage(err, "Could not load alumni directory."),
       );
     } finally {
       setDirectoryLoading(false);
@@ -2978,11 +3477,21 @@ export default function App({
     }
   }, []);
 
+  const loadMentorshipRequests = useCallback(async () => {
+    try {
+      const list = await getMyMentorshipRequests();
+      setMentorshipRequests(list);
+    } catch (err) {
+      console.error("Failed to fetch connection requests:", err);
+    }
+  }, []);
+
   useEffect(() => {
     if (!signedIn || !authUser?.id) return;
     void loadDirectoryData();
     void loadMapMarkers();
     void loadEventsAndOpportunities();
+    void loadMentorshipRequests();
     void getInboxConversations()
       .then((list) =>
         setInboxUnread(list.reduce((sum, item) => sum + item.unreadCount, 0)),
@@ -3001,6 +3510,7 @@ export default function App({
     loadDirectoryData,
     loadMapMarkers,
     loadEventsAndOpportunities,
+    loadMentorshipRequests,
   ]);
 
   useEffect(() => {
@@ -3147,35 +3657,60 @@ export default function App({
     [update, loadMapMarkers],
   );
 
-  const handleToggleEventRsvp = useCallback(
-    async (eventId: string) => {
-      if (registeredEventIds.has(eventId)) {
-        await cancelEventRegistration(eventId);
+  const handleSendConnection = useCallback(async (targetUserId: string) => {
+    const created = await createMentorshipRequest(
+      targetUserId,
+      "Hi! I would love to connect on MSGI One.",
+    );
+    setMentorshipRequests((prev) => [created, ...prev]);
+  }, []);
+
+  const handleAcceptConnection = useCallback(async (requestId: string) => {
+    const updated = await updateMentorshipStatus(requestId, "accepted");
+    setMentorshipRequests((prev) =>
+      prev.map((r) => (r.id === updated.id ? updated : r)),
+    );
+  }, []);
+
+  const handleRequestEventRsvp = useCallback(
+    async (ev: AlumniEvent) => {
+      if (registeredEventIds.has(ev.id)) {
+        await cancelEventRegistration(ev.id);
         setRegisteredEventIds((prev) => {
           const next = new Set(prev);
-          next.delete(eventId);
+          next.delete(ev.id);
           return next;
         });
+        setRsvpNotice(`Cancelled registration for ${ev.title}.`);
       } else {
-        try {
-          await registerForEvent(eventId);
-        } catch (err) {
-          const code =
-            typeof err === "object" && err !== null && "code" in err
-              ? String((err as { code?: unknown }).code)
-              : "";
-          const msg = extractErrorMessage(err, "");
-          if (
-            code !== "23505" &&
-            !msg.toLowerCase().includes("duplicate key")
-          ) {
-            throw err;
-          }
-        }
-        setRegisteredEventIds((prev) => new Set(prev).add(eventId));
+        setRsvpNotice(null);
+        setRsvpModalEvent(ev);
       }
     },
     [registeredEventIds],
+  );
+
+  const handleConfirmEventRsvp = useCallback(
+    async (details: EventAttendeeDetails) => {
+      if (!rsvpModalEvent) return;
+      const target = rsvpModalEvent;
+      try {
+        await registerForEvent(target.id, details);
+      } catch (err) {
+        const code =
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code?: unknown }).code)
+            : "";
+        const msg = extractErrorMessage(err, "");
+        if (code !== "23505" && !msg.toLowerCase().includes("duplicate key")) {
+          throw err;
+        }
+      }
+      setRegisteredEventIds((prev) => new Set(prev).add(target.id));
+      setRsvpModalEvent(null);
+      setRsvpNotice(`Registered for ${target.title}!`);
+    },
+    [rsvpModalEvent],
   );
 
   const saveSocialLinks = ({ alumniId, links }: AlumniSocialLinksRecord) =>
@@ -3184,6 +3719,12 @@ export default function App({
   const openPerson = (userId: string) => {
     setSelectedPersonUserId(userId);
     setOverlay("person");
+    void loadMentorshipRequests();
+  };
+
+  const openEventsOverlay = () => {
+    void loadEventsAndOpportunities();
+    setOverlay("events");
   };
 
   const openChat = (chat: ActiveChatTarget) => {
@@ -3246,7 +3787,7 @@ export default function App({
       setOverlay("none");
     } else {
       setEventTarget({ type: target.type, id: target.id });
-      setOverlay("events");
+      openEventsOverlay();
     }
     return null;
   };
@@ -3260,6 +3801,10 @@ export default function App({
 
   // Native Android hardware back button / swipe-back handler
   backHandlerRef.current = () => {
+    if (rsvpModalEvent) {
+      setRsvpModalEvent(null);
+      return;
+    }
     if (!signedIn || resetLink.requested) {
       if (accessPage !== "login") {
         returnToLogin();
@@ -3400,6 +3945,9 @@ export default function App({
     setOverlay("none");
     setSettingsStack([]);
     setActiveChat(null);
+    setMentorshipRequests([]);
+    setRsvpModalEvent(null);
+    setRsvpNotice(null);
     setInboxUnread(0);
     setAuthNotice(notice ?? null);
     returnToLogin();
@@ -3468,6 +4016,7 @@ export default function App({
     } else if (sharedTarget === "person" && sharedPersonMatch) {
       setSelectedPersonUserId(sharedPersonMatch.userId);
       setOverlay("person");
+      void loadMentorshipRequests();
     } else {
       if (!directoryLoaded) return;
       setOverlay("unavailable");
@@ -3481,6 +4030,7 @@ export default function App({
     sharedTarget,
     sharedPersonMatch,
     directoryLoaded,
+    loadMentorshipRequests,
   ]);
 
   if (incomingAlumniParam && !Capacitor.isNativePlatform()) {
@@ -3653,9 +4203,13 @@ export default function App({
     content = (
       <PersonProfile
         userId={selectedPersonUserId}
+        currentUserId={authUser?.id ?? null}
         directoryPeople={directoryPeople}
+        mentorshipRequests={mentorshipRequests}
         socialLinks={socialLinksByAlumni[uuidToNumericId(selectedPersonUserId)]}
         onBack={() => setOverlay("none")}
+        onSendConnection={handleSendConnection}
+        onAcceptConnection={handleAcceptConnection}
         onMessageUser={handleMessageUser}
       />
     );
@@ -3677,9 +4231,11 @@ export default function App({
         events={events}
         opportunities={opportunities}
         registeredEventIds={registeredEventIds}
-        onToggleEventRsvp={handleToggleEventRsvp}
+        rsvpNotice={rsvpNotice}
+        onRequestEventRsvp={handleRequestEventRsvp}
         onBack={() => {
           setEventTarget(null);
+          setRsvpNotice(null);
           setOverlay("none");
         }}
       />
@@ -3701,7 +4257,7 @@ export default function App({
       <HomeScreen
         navigate={setScreen}
         openPerson={openPerson}
-        openEvents={() => setOverlay("events")}
+        openEvents={openEventsOverlay}
         profile={mainProfile}
         onProfile={() => setScreen("profile")}
         directoryPeople={directoryPeople}
@@ -3709,7 +4265,8 @@ export default function App({
         opportunities={opportunities}
         events={events}
         registeredEventIds={registeredEventIds}
-        onToggleEventRsvp={handleToggleEventRsvp}
+        rsvpNotice={rsvpNotice}
+        onRequestEventRsvp={handleRequestEventRsvp}
       />
     );
   else if (screen === "directory")
@@ -3743,6 +4300,7 @@ export default function App({
         onProfile={() => setScreen("profile")}
         focusPostId={feedTarget}
         onCreationChange={setFeedCreationOpen}
+        onEventPublished={() => void loadEventsAndOpportunities()}
         communityPreferences={settings.community}
         onOpenCommunityPreferences={() => openSettings("community")}
       />
@@ -3782,6 +4340,14 @@ export default function App({
       <div className="app-stage app-stage--signed">
         <div className="phone-shell">
           {content}
+          {rsvpModalEvent && (
+            <EventRsvpModal
+              event={rsvpModalEvent}
+              account={settings.account}
+              onClose={() => setRsvpModalEvent(null)}
+              onSubmit={handleConfirmEventRsvp}
+            />
+          )}
           {overlay === "none" &&
             !keyboardOpen &&
             !(screen === "feed" && feedCreationOpen) && (
@@ -3805,7 +4371,7 @@ export default function App({
             <br />
             always within reach.
           </h1>
-          <p>MSGI One · Live Supabase Alumni Network</p>
+          <p>MSGI One · Verified Alumni Network</p>
           <div className="desktop-pills">
             <span>Verified network</span>
             <span>Privacy first</span>

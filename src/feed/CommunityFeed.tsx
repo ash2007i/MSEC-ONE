@@ -66,6 +66,58 @@ function formatRelativeTime(iso: string): string {
   });
 }
 
+async function sharePostContent(
+  authorName: string,
+  content: string,
+  postId: string,
+): Promise<string> {
+  const shareUrl = `${window.location.origin}/#post-${postId}`;
+  const shareText = `${authorName} on MSGI One:\n${content}\n\n${shareUrl}`;
+
+  if (
+    typeof navigator !== "undefined" &&
+    typeof navigator.share === "function"
+  ) {
+    try {
+      await navigator.share({
+        title: `Post by ${authorName} · MSGI One`,
+        text: `${authorName}: ${content}`,
+        url: shareUrl,
+      });
+      return "Post shared!";
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return "";
+      }
+      // Fall through to clipboard copy if WebView blocks navigator.share
+    }
+  }
+
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(shareText);
+      return "Post link copied to clipboard!";
+    }
+  } catch {
+    // Fall through to execCommand fallback
+  }
+
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = shareText;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok ? "Post link copied to clipboard!" : "Could not copy post link.";
+  } catch {
+    return "Sharing is not supported on this device.";
+  }
+}
+
 function parsePostImages(raw: string | null | undefined): string[] {
   if (!raw) return [];
   const trimmed = raw.trim();
@@ -108,21 +160,28 @@ function collectImageSources(
   node: unknown,
   out: RawImageSource[],
   seenObjects: WeakSet<object>,
-  seenStrings: Set<string>,
+  seenKeys: Set<string>,
   depth = 0,
 ): void {
   if (!node || depth > 5) return;
 
   if (typeof File !== "undefined" && node instanceof File) {
     if (!node.type || node.type.startsWith("image/")) {
-      out.push(node);
+      const fileSig = `file:${node.name}:${node.size}:${node.lastModified}`;
+      if (!seenKeys.has(fileSig)) {
+        seenKeys.add(fileSig);
+        out.push(node);
+      }
     }
     return;
   }
 
   if (typeof Blob !== "undefined" && node instanceof Blob) {
     if (!node.type || node.type.startsWith("image/")) {
-      out.push(node);
+      if (!seenObjects.has(node)) {
+        seenObjects.add(node);
+        out.push(node);
+      }
     }
     return;
   }
@@ -131,9 +190,9 @@ function collectImageSources(
     const s = node.trim();
     if (
       (s.startsWith("blob:") || s.startsWith("data:image/")) &&
-      !seenStrings.has(s)
+      !seenKeys.has(s)
     ) {
-      seenStrings.add(s);
+      seenKeys.add(s);
       out.push(s);
     }
     return;
@@ -145,13 +204,12 @@ function collectImageSources(
 
   if (Array.isArray(node)) {
     for (const item of node) {
-      collectImageSources(item, out, seenObjects, seenStrings, depth + 1);
+      collectImageSources(item, out, seenObjects, seenKeys, depth + 1);
     }
     return;
   }
 
   const record = node as Record<string, unknown>;
-  // Skip non-image attachment items (videos/documents)
   const itemKind = String(record.kind ?? record.type ?? "").toLowerCase();
   if (
     itemKind &&
@@ -164,19 +222,18 @@ function collectImageSources(
     return;
   }
 
-  // Prefer File/Blob property directly if present on an attachment object
   const directFile = record.file ?? record.blob;
   if (
     (typeof File !== "undefined" && directFile instanceof File) ||
     (typeof Blob !== "undefined" && directFile instanceof Blob)
   ) {
-    collectImageSources(directFile, out, seenObjects, seenStrings, depth + 1);
+    collectImageSources(directFile, out, seenObjects, seenKeys, depth + 1);
     return;
   }
 
   for (const [key, value] of Object.entries(record)) {
     if (SKIP_KEYS.has(key)) continue;
-    collectImageSources(value, out, seenObjects, seenStrings, depth + 1);
+    collectImageSources(value, out, seenObjects, seenKeys, depth + 1);
   }
 }
 
@@ -226,22 +283,29 @@ async function toCompressedImageBlob(source: RawImageSource): Promise<Blob> {
 async function uploadFeedAttachments(
   preview: FeedPreview,
   draft: unknown,
+  onProgress?: (status: string) => void,
 ): Promise<string[]> {
   const sources: RawImageSource[] = [];
   const seenObjects = new WeakSet<object>();
-  const seenStrings = new Set<string>();
+  const seenKeys = new Set<string>();
 
-  collectImageSources(preview, sources, seenObjects, seenStrings);
+  collectImageSources(preview, sources, seenObjects, seenKeys);
   if (sources.length === 0) {
-    collectImageSources(draft, sources, seenObjects, seenStrings);
+    collectImageSources(draft, sources, seenObjects, seenKeys);
   }
 
   if (sources.length === 0) return [];
 
   const user = await requireAuthenticatedUser();
   const uploadedUrls: string[] = [];
+  const total = Math.min(sources.length, 6);
 
-  for (let idx = 0; idx < Math.min(sources.length, 6); idx++) {
+  for (let idx = 0; idx < total; idx++) {
+    onProgress?.(
+      total === 1
+        ? "Uploading photo…"
+        : `Uploading photo ${idx + 1} of ${total}…`,
+    );
     const src = sources[idx];
     if (
       typeof src === "string" &&
@@ -305,6 +369,7 @@ function LiveFeedPostCard({
   onToggleLike,
   onDeletePost,
   onCommentCountDelta,
+  onShareNotice,
 }: {
   post: BackendFeedPost;
   currentUserId: string | null;
@@ -316,6 +381,7 @@ function LiveFeedPostCard({
   onToggleLike: (postId: string) => Promise<void>;
   onDeletePost: (postId: string) => Promise<boolean>;
   onCommentCountDelta: (postId: string, delta: number) => void;
+  onShareNotice: (message: string) => void;
 }) {
   const [bookmarked, setBookmarked] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
@@ -393,13 +459,13 @@ function LiveFeedPostCard({
     }
   };
 
-  const handleShare = () => {
-    const shareText = `${authorPerson.name}: ${post.content}`;
-    if (navigator.share) {
-      void navigator.share({ title: "MSGI One Post", text: shareText });
-    } else if (navigator.clipboard) {
-      void navigator.clipboard.writeText(shareText);
-    }
+  const handleShare = async () => {
+    const msg = await sharePostContent(
+      authorPerson.name,
+      post.content,
+      post.id,
+    );
+    if (msg) onShareNotice(msg);
   };
 
   return (
@@ -568,6 +634,7 @@ function LiveFeedPostCard({
 
       <div className="feed-post__actions">
         <button
+          type="button"
           className={post.liked_by_me ? "active" : ""}
           onClick={() => void handleLike()}
           disabled={likeBusy}
@@ -578,6 +645,7 @@ function LiveFeedPostCard({
           <span>{post.like_count}</span>
         </button>
         <button
+          type="button"
           className={commentsOpen ? "active" : ""}
           onClick={toggleComments}
           aria-label="Comment on post"
@@ -586,11 +654,19 @@ function LiveFeedPostCard({
           <Icon name="chat" size={17} />
           <span>{post.comment_count}</span>
         </button>
-        <button onClick={handleShare} aria-label="Share post">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            void handleShare();
+          }}
+          aria-label="Share post"
+        >
           <Icon name="share" size={17} />
           <span>Share</span>
         </button>
         <button
+          type="button"
           className={bookmarked ? "active" : ""}
           onClick={() => setBookmarked((v) => !v)}
           aria-label="Bookmark post"
@@ -706,6 +782,8 @@ function PostDetailView({
   onToggleLike,
   onDeletePost,
   onCommentCountDelta,
+  onShareNotice,
+  notice,
 }: {
   post: BackendFeedPost;
   currentUserId: string | null;
@@ -716,6 +794,8 @@ function PostDetailView({
   onToggleLike: (postId: string) => Promise<void>;
   onDeletePost: (postId: string) => Promise<boolean>;
   onCommentCountDelta: (postId: string, delta: number) => void;
+  onShareNotice: (message: string) => void;
+  notice?: string | null;
 }) {
   const [comments, setComments] = useState<PostComment[]>([]);
   const [loadingComments, setLoadingComments] = useState(true);
@@ -767,13 +847,13 @@ function PostDetailView({
     onCommentCountDelta(post.id, -1);
   };
 
-  const handleShare = () => {
-    const shareText = `${authorPerson.name}: ${post.content}`;
-    if (navigator.share) {
-      void navigator.share({ title: "MSGI One Post", text: shareText });
-    } else if (navigator.clipboard) {
-      void navigator.clipboard.writeText(shareText);
-    }
+  const handleShare = async () => {
+    const msg = await sharePostContent(
+      authorPerson.name,
+      post.content,
+      post.id,
+    );
+    if (msg) onShareNotice(msg);
   };
 
   return (
@@ -799,6 +879,12 @@ function PostDetailView({
         }
       />
       <div className="content feed-detail-content">
+        {notice && (
+          <div className="success-banner" role="status">
+            <Icon name="check" size={16} />
+            <span>{notice}</span>
+          </div>
+        )}
         <article className="feed-post feed-post--expanded">
           <div className="feed-post__author">
             <Avatar person={authorPerson} size="lg" />
@@ -862,24 +948,19 @@ function PostDetailView({
           {images.length > 0 && (
             <div className="feed-detail-gallery">
               {images.map((url, idx) => (
-                <a
+                <img
                   key={`${post.id}-full-${idx}`}
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <img
-                    className="feed-detail-image"
-                    src={url}
-                    alt={`Attachment ${idx + 1} from ${authorPerson.name}`}
-                  />
-                </a>
+                  className="feed-detail-image"
+                  src={url}
+                  alt={`Attachment ${idx + 1} from ${authorPerson.name}`}
+                />
               ))}
             </div>
           )}
 
           <div className="feed-post__actions">
             <button
+              type="button"
               className={post.liked_by_me ? "active" : ""}
               disabled={likeBusy}
               onClick={async () => {
@@ -899,7 +980,7 @@ function PostDetailView({
               <Icon name="chat" size={17} />
               <span>{comments.length}</span>
             </button>
-            <button onClick={handleShare} type="button">
+            <button onClick={() => void handleShare()} type="button">
               <Icon name="share" size={17} />
               <span>Share</span>
             </button>
@@ -983,11 +1064,59 @@ function PostDetailView({
   );
 }
 
+function PublishingOverlay({ message }: { message: string }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 80,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "rgba(7, 22, 47, 0.45)",
+        backdropFilter: "blur(6px)",
+        padding: "24px",
+      }}
+    >
+      <div
+        className="glass-panel"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "12px",
+          padding: "18px 22px",
+          maxWidth: "320px",
+          width: "100%",
+          color: "var(--ink)",
+          fontWeight: 600,
+          fontSize: "0.92rem",
+        }}
+      >
+        <span
+          className="spinner"
+          style={{
+            width: 20,
+            height: 20,
+            flexShrink: 0,
+            borderColor: "rgba(11, 31, 69, 0.2)",
+            borderTopColor: "var(--navy)",
+          }}
+        />
+        <span>{message}</span>
+      </div>
+    </div>
+  );
+}
+
 export function CommunityFeed({
   profile,
   onProfile,
   focusPostId,
   onCreationChange,
+  onEventPublished,
   communityPreferences,
   onOpenCommunityPreferences,
 }: {
@@ -995,6 +1124,7 @@ export function CommunityFeed({
   onProfile: () => void;
   focusPostId?: string | null;
   onCreationChange?: (open: boolean) => void;
+  onEventPublished?: () => void;
   communityPreferences?: CommunitySettings;
   onOpenCommunityPreferences?: () => void;
 }) {
@@ -1011,6 +1141,8 @@ export function CommunityFeed({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [feedNotice, setFeedNotice] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [workflow, setWorkflow] = useState<CreationKind | null>(null);
   const [openPostId, setOpenPostId] = useState<string | null>(null);
@@ -1025,6 +1157,7 @@ export function CommunityFeed({
     setError(null);
     try {
       const list = await getFeedPosts({ limit: 50 });
+      setPosts(list.filter((p) => p.category !== "Events"));
       setPosts(list);
     } catch (err) {
       setError(
@@ -1054,6 +1187,12 @@ export function CommunityFeed({
       })
       .catch(() => {});
   }, [loadFeed]);
+
+  useEffect(() => {
+    if (!feedNotice) return;
+    const timer = window.setTimeout(() => setFeedNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [feedNotice]);
 
   useEffect(() => {
     onCreationChange?.(Boolean(workflow || openPostId));
@@ -1087,18 +1226,27 @@ export function CommunityFeed({
   }
 
   const handlePublishFromCreation = async (preview: FeedPreview) => {
-    // Capture draft snapshot BEFORE closing FeedCreation so blob URLs stay valid during upload
-    const draftSnapshot = postDraft;
+    // Capture the matching draft snapshot BEFORE closing FeedCreation so blob URLs stay valid
+    const draftSnapshot = preview.kind === "event" ? eventDraft : postDraft;
     setPublishing(true);
+    setUploadStatus(
+      preview.kind === "event" ? "Preparing event…" : "Preparing post…",
+    );
     setError(null);
+    setFeedNotice(null);
+
     try {
       const uploadedImageUrls = await uploadFeedAttachments(
         preview,
         draftSnapshot,
+        (status) => setUploadStatus(status),
       );
       const imageUrl = serializePostImages(uploadedImageUrls);
+      const photoCount = uploadedImageUrls.length;
 
-      setWorkflow(null);
+      setUploadStatus(
+        preview.kind === "event" ? "Publishing event…" : "Publishing post…",
+      );
 
       if (preview.kind === "event" && preview.event) {
         const ev = preview.event;
@@ -1119,17 +1267,19 @@ export function CommunityFeed({
           is_online: ev.type === "Online",
           start_time: new Date(startMs).toISOString(),
           end_time: endMs ? new Date(endMs).toISOString() : null,
+          cover_image_url: uploadedImageUrls[0] ?? null,
           status: "published",
         });
         if (evErr) throw evErr;
 
-        await createPost({
-          content: `New Event: ${ev.name.trim()}\n${ev.type} · ${ev.format}\n${ev.startDate} at ${ev.startTime}${ev.description.trim() ? `\n\n${ev.description.trim()}` : ""}`,
-          imageUrl,
-          category: "Events",
-          status: "published",
-        });
         setEventDraft(emptyEvent);
+        setWorkflow(null);
+        onEventPublished?.();
+        setFeedNotice(
+          photoCount > 0
+            ? "Event added to Coming Up with cover photo!"
+            : "Event added to Coming Up!",
+        );
       } else {
         const extraLines: string[] = [];
         if (preview.collaborators.length > 0) {
@@ -1149,8 +1299,14 @@ export function CommunityFeed({
           status: "published",
         });
         setPostDraft(emptyPost);
+        setWorkflow(null);
+        await loadFeed();
+        setFeedNotice(
+          photoCount > 0
+            ? `Post published with ${photoCount} photo${photoCount > 1 ? "s" : ""}!`
+            : "Post published successfully!",
+        );
       }
-      await loadFeed();
     } catch (err) {
       setWorkflow(null);
       setError(
@@ -1160,6 +1316,7 @@ export function CommunityFeed({
       );
     } finally {
       setPublishing(false);
+      setUploadStatus(null);
     }
   };
 
@@ -1222,6 +1379,7 @@ export function CommunityFeed({
     try {
       await deletePost(postId);
       setPosts((current) => current.filter((p) => p.id !== postId));
+      setFeedNotice("Post deleted.");
       return true;
     } catch (err) {
       setError(
@@ -1271,20 +1429,27 @@ export function CommunityFeed({
 
   if (workflow)
     return (
-      <FeedCreation
-        kind={workflow}
-        profile={profile}
-        members={members}
-        post={postDraft}
-        setPost={setPostDraft}
-        event={eventDraft}
-        setEvent={setEventDraft}
-        onClose={() => setWorkflow(null)}
-        initialAttachments={initialAttachments}
-        onPreview={(preview) => {
-          void handlePublishFromCreation(preview);
-        }}
-      />
+      <>
+        <FeedCreation
+          kind={workflow}
+          profile={profile}
+          members={members}
+          post={postDraft}
+          setPost={setPostDraft}
+          event={eventDraft}
+          setEvent={setEventDraft}
+          onClose={() => {
+            if (!publishing) setWorkflow(null);
+          }}
+          initialAttachments={initialAttachments}
+          onPreview={(preview) => {
+            void handlePublishFromCreation(preview);
+          }}
+        />
+        {publishing && uploadStatus && (
+          <PublishingOverlay message={uploadStatus} />
+        )}
+      </>
     );
 
   if (activePost)
@@ -1299,6 +1464,8 @@ export function CommunityFeed({
         onToggleLike={handleToggleLike}
         onDeletePost={handleDeletePost}
         onCommentCountDelta={handleCommentCountDelta}
+        onShareNotice={(msg) => setFeedNotice(msg)}
+        notice={feedNotice}
       />
     );
 
@@ -1330,31 +1497,60 @@ export function CommunityFeed({
           <Avatar person={profile} size="md" />
           <button
             className="feed-composer__prompt"
+            disabled={publishing}
             onClick={() => setCreateOpen(true)}
           >
-            {publishing ? "Publishing to Supabase…" : "Create a Post"}
+            {publishing
+              ? uploadStatus || "Publishing to Supabase…"
+              : "Create a Post"}
           </button>
           <div className="feed-composer__attachments">
             <button
               aria-label="Attach image"
+              disabled={publishing}
               onClick={() => openCreation("post", true)}
             >
               <Icon name="image" />
             </button>
             <button
               aria-label="Attach video"
+              disabled={publishing}
               onClick={() => openCreation("post", true)}
             >
               <Icon name="video" />
             </button>
             <button
               aria-label="Attach document"
+              disabled={publishing}
               onClick={() => openCreation("post", true)}
             >
               <Icon name="file" />
             </button>
           </div>
         </section>
+
+        {publishing && uploadStatus && (
+          <div className="success-banner" role="status">
+            <span
+              className="spinner"
+              style={{
+                width: 16,
+                height: 16,
+                flexShrink: 0,
+                borderColor: "rgba(11, 31, 69, 0.25)",
+                borderTopColor: "var(--navy)",
+              }}
+            />
+            <span>{uploadStatus}</span>
+          </div>
+        )}
+
+        {feedNotice && (
+          <div className="success-banner" role="status">
+            <Icon name="check" size={16} />
+            <span>{feedNotice}</span>
+          </div>
+        )}
 
         {error && (
           <div className="error-banner" role="alert">
@@ -1410,7 +1606,7 @@ export function CommunityFeed({
           {loading ? (
             <div className="empty-state">
               <h3>Loading community feed…</h3>
-              <p>Fetching live alumni posts from Supabase.</p>
+              <p>Loading alumni posts…</p>
             </div>
           ) : rankedPosts.length === 0 ? (
             <div className="empty-state">
@@ -1448,6 +1644,7 @@ export function CommunityFeed({
                 onToggleLike={handleToggleLike}
                 onDeletePost={handleDeletePost}
                 onCommentCountDelta={handleCommentCountDelta}
+                onShareNotice={(msg) => setFeedNotice(msg)}
               />
             ))
           )}
@@ -1503,6 +1700,7 @@ export function CommunityFeed({
         <button
           ref={menuTrigger}
           className="feed-create__trigger"
+          disabled={publishing}
           onClick={() => setCreateOpen((value) => !value)}
           aria-label={createOpen ? "Close creation menu" : "Create a Post"}
           aria-expanded={createOpen}

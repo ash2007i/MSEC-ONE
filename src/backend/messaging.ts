@@ -46,7 +46,7 @@ export async function getInboxConversations(): Promise<InboxConversation[]> {
   if (memError) throw memError;
 
   const conversationIds = Array.from(
-    new Set((myMemberships ?? []).map((m) => m.conversation_id as string))
+    new Set((myMemberships ?? []).map((m) => m.conversation_id as string)),
   );
   if (conversationIds.length === 0) return [];
 
@@ -78,7 +78,7 @@ export async function getInboxConversations(): Promise<InboxConversation[]> {
   if (readsRes.error) throw readsRes.error;
 
   const memberUserIds = Array.from(
-    new Set((allMembersRes.data ?? []).map((m) => m.user_id as string))
+    new Set((allMembersRes.data ?? []).map((m) => m.user_id as string)),
   );
 
   const { data: memberProfiles, error: profError } = await supabase
@@ -89,7 +89,7 @@ export async function getInboxConversations(): Promise<InboxConversation[]> {
   if (profError) throw profError;
 
   const profileMap = new Map(
-    ((memberProfiles ?? []) as ChatMemberProfile[]).map((p) => [p.user_id, p])
+    ((memberProfiles ?? []) as ChatMemberProfile[]).map((p) => [p.user_id, p]),
   );
 
   const membersByConv = new Map<string, ChatMemberProfile[]>();
@@ -102,7 +102,9 @@ export async function getInboxConversations(): Promise<InboxConversation[]> {
     membersByConv.set(cid, list);
   }
 
-  const readIds = new Set((readsRes.data ?? []).map((r) => r.message_id as string));
+  const readIds = new Set(
+    (readsRes.data ?? []).map((r) => r.message_id as string),
+  );
   const lastMessageByConv = new Map<string, ChatMessage>();
   const unreadByConv = new Map<string, number>();
 
@@ -113,7 +115,7 @@ export async function getInboxConversations(): Promise<InboxConversation[]> {
     if (msg.sender_id !== user.id && !readIds.has(msg.id)) {
       unreadByConv.set(
         msg.conversation_id,
-        (unreadByConv.get(msg.conversation_id) ?? 0) + 1
+        (unreadByConv.get(msg.conversation_id) ?? 0) + 1,
       );
     }
   }
@@ -135,24 +137,22 @@ export async function getInboxConversations(): Promise<InboxConversation[]> {
 }
 
 export async function getOrCreateDirectConversation(
-  otherUserId: string
+  otherUserId: string,
 ): Promise<string> {
   const user = await requireAuthenticatedUser();
   if (otherUserId === user.id) {
     throw new Error('Cannot start a direct conversation with yourself.');
   }
 
-  // Check if a direct conversation between both users already exists
   const existingInbox = await getInboxConversations();
   const match = existingInbox.find(
     (item) =>
       item.conversation.conversation_type === 'direct' &&
       item.members.length === 2 &&
-      item.members.some((m) => m.user_id === otherUserId)
+      item.members.some((m) => m.user_id === otherUserId),
   );
   if (match) return match.conversation.id;
 
-  // Generate ID client-side so we don't hit SELECT RLS before members are added
   const conversationId = crypto.randomUUID();
 
   const { error: convError } = await supabase.from('conversations').insert({
@@ -163,7 +163,6 @@ export async function getOrCreateDirectConversation(
   });
   if (convError) throw convError;
 
-  // ignoreDuplicates handles both cases (whether or not a DB trigger auto-adds creator)
   const { error: membersError } = await supabase
     .from('conversation_members')
     .upsert(
@@ -171,7 +170,7 @@ export async function getOrCreateDirectConversation(
         { conversation_id: conversationId, user_id: user.id },
         { conversation_id: conversationId, user_id: otherUserId },
       ],
-      { onConflict: 'conversation_id,user_id', ignoreDuplicates: true }
+      { onConflict: 'conversation_id,user_id', ignoreDuplicates: true },
     );
   if (membersError) throw membersError;
 
@@ -180,7 +179,7 @@ export async function getOrCreateDirectConversation(
 
 export async function createGroupConversation(
   title: string,
-  memberUserIds: string[]
+  memberUserIds: string[],
 ): Promise<string> {
   const user = await requireAuthenticatedUser();
   const conversationId = crypto.randomUUID();
@@ -201,7 +200,7 @@ export async function createGroupConversation(
         conversation_id: conversationId,
         user_id: uid,
       })),
-      { onConflict: 'conversation_id,user_id', ignoreDuplicates: true }
+      { onConflict: 'conversation_id,user_id', ignoreDuplicates: true },
     );
   if (membersError) throw membersError;
 
@@ -210,7 +209,7 @@ export async function createGroupConversation(
 
 export async function getConversationMessages(
   conversationId: string,
-  limit = 50
+  limit = 50,
 ): Promise<ChatMessage[]> {
   const { data, error } = await supabase
     .from('messages')
@@ -224,10 +223,26 @@ export async function getConversationMessages(
   return (data ?? []) as ChatMessage[];
 }
 
+export async function getConversationReadMessageIds(
+  messageIds: string[],
+): Promise<string[]> {
+  if (messageIds.length === 0) return [];
+  const user = await requireAuthenticatedUser();
+
+  const { data, error } = await supabase
+    .from('message_reads')
+    .select('message_id, user_id')
+    .in('message_id', messageIds)
+    .neq('user_id', user.id);
+
+  if (error) return [];
+  return Array.from(new Set((data ?? []).map((r) => r.message_id as string)));
+}
+
 export async function sendMessage(
   conversationId: string,
   messageText: string,
-  attachmentPath?: string | null
+  attachmentPath?: string | null,
 ): Promise<ChatMessage> {
   const user = await requireAuthenticatedUser();
   const trimmed = messageText.trim();
@@ -254,13 +269,24 @@ export async function sendMessage(
 export async function deleteMessage(messageId: string): Promise<void> {
   const user = await requireAuthenticatedUser();
 
-  const { error } = await supabase
+  // Prefer soft-delete so message_reads foreign keys never block deletion
+  const { data: updated, error: softErr } = await supabase
+    .from('messages')
+    .update({ deleted_at: new Date().toISOString() })
+    .eq('id', messageId)
+    .eq('sender_id', user.id)
+    .select('id');
+
+  if (!softErr && updated && updated.length > 0) return;
+
+  // Fallback to hard delete if UPDATE policy isn't applied yet
+  const { error: hardErr } = await supabase
     .from('messages')
     .delete()
     .eq('id', messageId)
     .eq('sender_id', user.id);
 
-  if (error) throw error;
+  if (hardErr) throw softErr ?? hardErr;
 }
 
 export async function markMessagesAsRead(messageIds: string[]): Promise<void> {
@@ -274,7 +300,7 @@ export async function markMessagesAsRead(messageIds: string[]): Promise<void> {
       user_id: user.id,
       read_at: now,
     })),
-    { onConflict: 'message_id,user_id', ignoreDuplicates: true }
+    { onConflict: 'message_id,user_id', ignoreDuplicates: true },
   );
 
   if (error) throw error;
@@ -282,7 +308,11 @@ export async function markMessagesAsRead(messageIds: string[]): Promise<void> {
 
 export function subscribeToConversation(
   conversationId: string,
-  onMessage: (message: ChatMessage) => void
+  onMessage: (message: ChatMessage) => void,
+  callbacks?: {
+    onMessageDeleted?: (messageId: string) => void;
+    onMessageRead?: (messageId: string, readerId: string) => void;
+  },
 ): () => void {
   const channel = supabase
     .channel(`conversation:${conversationId}`)
@@ -296,9 +326,83 @@ export function subscribeToConversation(
       },
       (payload) => {
         onMessage(payload.new as ChatMessage);
-      }
+      },
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'messages',
+        filter: `conversation_id=eq.${conversationId}`,
+      },
+      (payload) => {
+        const updated = payload.new as ChatMessage;
+        if (updated.deleted_at) {
+          callbacks?.onMessageDeleted?.(updated.id);
+        }
+      },
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'DELETE',
+        schema: 'public',
+        table: 'messages',
+      },
+      (payload) => {
+        const oldRow = payload.old as { id?: string } | null;
+        if (oldRow?.id) {
+          callbacks?.onMessageDeleted?.(oldRow.id);
+        }
+      },
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'message_reads',
+      },
+      (payload) => {
+        const row = payload.new as { message_id?: string; user_id?: string };
+        if (row.message_id && row.user_id) {
+          callbacks?.onMessageRead?.(row.message_id, row.user_id);
+        }
+      },
     )
     .subscribe();
+
+  return () => {
+    void supabase.removeChannel(channel);
+  };
+}
+
+export function subscribeToPresence(
+  currentUserId: string,
+  onOnlineChange: (onlineIds: Set<string>) => void,
+): () => void {
+  const channel = supabase.channel('msgi-chat-presence', {
+    config: { presence: { key: currentUserId } },
+  });
+
+  const emitState = () => {
+    const state = channel.presenceState();
+    onOnlineChange(new Set(Object.keys(state)));
+  };
+
+  channel
+    .on('presence', { event: 'sync' }, emitState)
+    .on('presence', { event: 'join' }, emitState)
+    .on('presence', { event: 'leave' }, emitState)
+    .subscribe(async (status) => {
+      if (status === 'SUBSCRIBED') {
+        await channel.track({
+          user_id: currentUserId,
+          online_at: new Date().toISOString(),
+        });
+      }
+    });
 
   return () => {
     void supabase.removeChannel(channel);
@@ -367,11 +471,7 @@ async function compressChatImage(file: File): Promise<Blob> {
           return;
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        canvas.toBlob(
-          (blob) => resolve(blob ?? file),
-          'image/jpeg',
-          0.84,
-        );
+        canvas.toBlob((blob) => resolve(blob ?? file), 'image/jpeg', 0.84);
       };
       img.onerror = () => resolve(file);
       img.src = objectUrl;
@@ -422,4 +522,74 @@ export async function uploadChatAttachment(
   };
 
   return JSON.stringify(meta);
+}
+
+export async function deleteConversationForMe(
+  conversationId: string,
+): Promise<void> {
+  const user = await requireAuthenticatedUser();
+
+  const { error } = await supabase
+    .from('conversation_members')
+    .delete()
+    .eq('conversation_id', conversationId)
+    .eq('user_id', user.id);
+
+  if (error) throw error;
+}
+
+function blockedStorageKey(userId: string): string {
+  return `msgi_blocked_users_${userId}`;
+}
+
+export async function getBlockedUserIds(): Promise<string[]> {
+  const user = await requireAuthenticatedUser();
+  const metaIds = Array.isArray(user.user_metadata?.blocked_user_ids)
+    ? (user.user_metadata.blocked_user_ids as unknown[]).filter(
+        (id): id is string => typeof id === 'string' && id.trim().length > 0,
+      )
+    : [];
+
+  let localIds: string[] = [];
+  try {
+    const raw = localStorage.getItem(blockedStorageKey(user.id));
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        localIds = parsed.filter((id): id is string => typeof id === 'string');
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+
+  return Array.from(new Set([...metaIds, ...localIds]));
+}
+
+export async function blockUser(targetUserId: string): Promise<string[]> {
+  const user = await requireAuthenticatedUser();
+  const current = await getBlockedUserIds();
+  const next = Array.from(new Set([...current, targetUserId]));
+
+  try {
+    localStorage.setItem(blockedStorageKey(user.id), JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+  await supabase.auth.updateUser({ data: { blocked_user_ids: next } });
+  return next;
+}
+
+export async function unblockUser(targetUserId: string): Promise<string[]> {
+  const user = await requireAuthenticatedUser();
+  const current = await getBlockedUserIds();
+  const next = current.filter((id) => id !== targetUserId);
+
+  try {
+    localStorage.setItem(blockedStorageKey(user.id), JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+  await supabase.auth.updateUser({ data: { blocked_user_ids: next } });
+  return next;
 }

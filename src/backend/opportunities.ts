@@ -45,12 +45,43 @@ export interface AlumniEvent {
   updated_at: string;
 }
 
+export interface EventAttendeeDetails {
+  full_name: string;
+  email: string;
+  phone: string;
+  batch: string;
+  department: string;
+  notes?: string;
+}
+
 export interface EventRegistration {
   id: string;
   event_id: string;
   user_id: string;
   registration_status: string;
   registered_at: string;
+  attendee_details?: EventAttendeeDetails | null;
+}
+
+export async function registerForEvent(
+  eventId: string,
+  attendeeDetails?: EventAttendeeDetails,
+): Promise<EventRegistration> {
+  const user = await requireAuthenticatedUser();
+
+  const { data, error } = await supabase
+    .from('event_registrations')
+    .insert({
+      event_id: eventId,
+      user_id: user.id,
+      registration_status: 'registered',
+      attendee_details: attendeeDetails ?? null,
+    })
+    .select()
+    .single();
+
+  if (error) throw error;
+  return data as EventRegistration;
 }
 
 export interface MentorshipRequest {
@@ -159,25 +190,6 @@ export async function getEvents(upcomingOnly = false): Promise<AlumniEvent[]> {
   return (data ?? []) as AlumniEvent[];
 }
 
-export async function registerForEvent(
-  eventId: string
-): Promise<EventRegistration> {
-  const user = await requireAuthenticatedUser();
-
-  const { data, error } = await supabase
-    .from('event_registrations')
-    .insert({
-      event_id: eventId,
-      user_id: user.id,
-      registration_status: 'registered',
-    })
-    .select()
-    .single();
-
-  if (error) throw error;
-  return data as EventRegistration;
-}
-
 export async function cancelEventRegistration(eventId: string): Promise<void> {
   const user = await requireAuthenticatedUser();
 
@@ -237,4 +249,17 @@ export async function updateMentorshipStatus(
 
   if (error) throw error;
   return data as MentorshipRequest;
+}
+
+export async function getMyMentorshipRequests(): Promise<MentorshipRequest[]> {
+  const user = await requireAuthenticatedUser();
+
+  const { data, error } = await supabase
+    .from('mentorship_requests')
+    .select('*')
+    .or(`student_id.eq.${user.id},mentor_id.eq.${user.id}`)
+    .order('created_at', { ascending: false });
+
+  if (error) throw error;
+  return (data ?? []) as MentorshipRequest[];
 }
