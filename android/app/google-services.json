@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "866528135614",
+    "project_id": "msgi-one-3deef",
+    "storage_bucket": "msgi-one-3deef.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:866528135614:android:06bb67c11d8eeb680551ef",
+        "android_client_info": {
+          "package_name": "com.msgi.one"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAv6In8bk8cGkczGEjyRW_xJsyitXXADpM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

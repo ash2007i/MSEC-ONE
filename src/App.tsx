@@ -14,6 +14,7 @@ import { Capacitor } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
 import feedNavLogo from "./assets/msgi-feed-nav.png";
 import { AuthFlow } from "./auth/AuthFlow";
+import { Walkthrough } from "./auth/Walkthrough";
 import { requireVerified, type MembershipSession } from "./auth/model";
 import { CommunityFeed } from "./feed/CommunityFeed";
 import { ForgotPassword } from "./network/ForgotPassword";
@@ -23,6 +24,7 @@ import { NotificationNavigation } from "./network/navigation";
 import { parseResetLink, validateNotifications } from "./network/model";
 import type { AppServices, NotificationTarget } from "./network/services";
 import { useAnimatedDismiss } from "./ui/motion";
+import { AutoSlider } from "./ui/AutoSlider";
 import { LocationFilter } from "./directory/LocationFilter";
 import { AppRedirectGate } from "./ui/AppRedirectGate";
 import { matchesLocation, type LocationSelection } from "./directory/locations";
@@ -74,6 +76,7 @@ import {
 } from "./settings/model";
 import {
   initDeviceNotifications,
+  showAppNotification,
   showIncomingMessageNotification,
 } from "./backend/localPush";
 import { parseChatAttachment } from "./backend/messaging";
@@ -137,6 +140,7 @@ import {
   getOrCreateDirectConversation,
 } from "./backend/messaging";
 import { AvatarCropperModal } from "./ui/AvatarCropperModal";
+import { CallProvider } from "./messaging/CallManager";
 
 const MessagingInbox = lazy(() =>
   import("./messaging/Messaging").then((module) => ({
@@ -547,27 +551,24 @@ function HomeScreen({
     [],
   );
 
-  const featuredOpportunity = opportunities[0] ?? null;
-  const upcomingEvent = useMemo(() => {
-    const cutoff = Date.now() - 3600_000;
-    return (
-      events.find((e) => new Date(e.start_time).getTime() >= cutoff) ??
-      events[0] ??
-      null
-    );
-  }, [events]);
-  const upcomingParts = upcomingEvent
-    ? formatEventDateParts(upcomingEvent.start_time)
-    : null;
-  const isGoing = upcomingEvent
-    ? registeredEventIds.has(upcomingEvent.id)
-    : false;
+  const featuredOpportunities = useMemo(
+    () => opportunities.slice(0, 6),
+    [opportunities],
+  );
 
-  const handleRsvp = async () => {
-    if (!upcomingEvent || rsvpBusy) return;
+  const upcomingEvents = useMemo(() => {
+    const cutoff = Date.now() - 3600_000;
+    const future = events.filter(
+      (e) => new Date(e.start_time).getTime() >= cutoff,
+    );
+    return (future.length > 0 ? future : events).slice(0, 6);
+  }, [events]);
+
+  const handleRsvp = async (ev: AlumniEvent) => {
+    if (rsvpBusy) return;
     setRsvpBusy(true);
     try {
-      await onRequestEventRsvp(upcomingEvent);
+      await onRequestEventRsvp(ev);
     } finally {
       setRsvpBusy(false);
     }
@@ -649,52 +650,68 @@ function HomeScreen({
             </p>
           )}
         </GlassPanel>
+
         <GlassPanel className="home-section">
           <SectionHead
             title="For your next move"
             action="View all"
             onClick={openEvents}
           />
-          {featuredOpportunity ? (
-            <article className="feature-opportunity">
-              <div className="feature-top">
-                <span className="company-tile">
-                  {(
-                    featuredOpportunity.company_name ||
-                    featuredOpportunity.title
-                  )
-                    .charAt(0)
-                    .toUpperCase()}
-                </span>
-                <div>
-                  <p className="eyebrow">
-                    {featuredOpportunity.opportunity_type.toUpperCase()}
-                    {featuredOpportunity.company_name
-                      ? ` · ${featuredOpportunity.company_name.toUpperCase()}`
-                      : ""}
-                  </p>
-                  <h3>{featuredOpportunity.title}</h3>
-                  <span>
-                    {featuredOpportunity.location || "Chennai"}
-                    {featuredOpportunity.work_mode
-                      ? ` · ${featuredOpportunity.work_mode}`
-                      : ""}
-                  </span>
-                </div>
-              </div>
-              <p>{featuredOpportunity.description}</p>
-              <div className="card-actions">
-                <div className="avatar-stack">
-                  {directoryPeople.slice(0, 3).map((p) => (
-                    <Avatar key={p.userId} person={p} size="sm" />
-                  ))}
-                  <small>{directoryPeople.length} members in network</small>
-                </div>
-                <button onClick={openEvents}>
-                  View role <Icon name="arrow" size={15} />
-                </button>
-              </div>
-            </article>
+          {featuredOpportunities.length > 0 ? (
+            <AutoSlider
+              items={featuredOpportunities}
+              intervalMs={4800}
+              ariaLabel="Featured opportunities"
+              getKey={(opp) => opp.id}
+              renderItem={(opp) => (
+                <article className="feature-opportunity">
+                  {opp.cover_image_url && (
+                    <div
+                      style={{
+                        width: "100%",
+                        height: "118px",
+                        borderRadius: "14px",
+                        marginBottom: "14px",
+                        backgroundImage: `linear-gradient(180deg, rgba(7, 22, 47, 0.1), rgba(7, 22, 47, 0.55)), url(${opp.cover_image_url})`,
+                        backgroundSize: "cover",
+                        backgroundPosition: "center",
+                      }}
+                    />
+                  )}
+                  <div className="feature-top">
+                    <span className="company-tile">
+                      {(opp.company_name || opp.title).charAt(0).toUpperCase()}
+                    </span>
+                    <div>
+                      <p className="eyebrow">
+                        {opp.opportunity_type.toUpperCase()}
+                        {opp.company_name
+                          ? ` · ${opp.company_name.toUpperCase()}`
+                          : ""}
+                      </p>
+                      <h3>{opp.title}</h3>
+                      <span>
+                        {opp.location || "Chennai"}
+                        {opp.work_mode ? ` · ${opp.work_mode}` : ""}
+                        {opp.ctc_range ? ` · ${opp.ctc_range}` : ""}
+                      </span>
+                    </div>
+                  </div>
+                  <p>{opp.description}</p>
+                  <div className="card-actions">
+                    <div className="avatar-stack">
+                      {directoryPeople.slice(0, 3).map((p) => (
+                        <Avatar key={p.userId} person={p} size="sm" />
+                      ))}
+                      <small>{directoryPeople.length} members in network</small>
+                    </div>
+                    <button onClick={openEvents}>
+                      View role <Icon name="arrow" size={15} />
+                    </button>
+                  </div>
+                </article>
+              )}
+            />
           ) : (
             <article className="feature-opportunity">
               <p>
@@ -709,74 +726,97 @@ function HomeScreen({
             </article>
           )}
         </GlassPanel>
+
         <hr className="home-section-divider" />
-        <GlassPanel className="home-section home-coming-up">
+
+        <GlassPanel className="home-section home-coming-up home-coming-up--cover">
           <SectionHead
             title="Coming up"
             action="Calendar"
             onClick={openEvents}
           />
-          {upcomingEvent && upcomingParts ? (
-            <article
-              className="event-card"
-              style={
-                upcomingEvent.cover_image_url
-                  ? { flexDirection: "column", padding: 0, overflow: "hidden" }
-                  : undefined
-              }
-            >
-              {upcomingEvent.cover_image_url && (
-                <div
-                  style={{
-                    width: "100%",
-                    height: "136px",
-                    backgroundImage: `linear-gradient(180deg, rgba(7, 22, 47, 0.14), rgba(7, 22, 47, 0.64)), url(${upcomingEvent.cover_image_url})`,
-                    backgroundSize: "cover",
-                    backgroundPosition: "center",
-                  }}
-                />
-              )}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: "16px",
-                  width: "100%",
-                  padding: upcomingEvent.cover_image_url ? "16px" : 0,
-                }}
-              >
-                <div className="date-block">
-                  <strong>{upcomingParts.day}</strong>
-                  <span>{upcomingParts.month}</span>
-                </div>
-                <div className="event-info">
-                  <p className="eyebrow">
-                    {(upcomingEvent.event_type || "MSGI EVENT").toUpperCase()}
-                  </p>
-                  <h3>{upcomingEvent.title}</h3>
-                  <span>
-                    <Icon name="pin" size={14} />{" "}
-                    {upcomingEvent.is_online
-                      ? "Online"
-                      : upcomingEvent.venue || "MSGI Campus"}{" "}
-                    · {upcomingParts.time}
-                  </span>
-                  <div>
-                    <b>{isGoing ? "You’re registered" : "Open for RSVP"}</b>
-                    <button
-                      className={isGoing ? "rsvped" : ""}
-                      disabled={rsvpBusy}
-                      onClick={() => void handleRsvp()}
+          {upcomingEvents.length > 0 ? (
+            <AutoSlider
+              items={upcomingEvents}
+              intervalMs={5200}
+              ariaLabel="Upcoming events"
+              dotsPadding
+              getKey={(ev) => ev.id}
+              renderItem={(ev) => {
+                const parts = formatEventDateParts(ev.start_time);
+                const isGoing = registeredEventIds.has(ev.id);
+                return (
+                  <article
+                    className="event-card"
+                    style={{
+                      flexDirection: "column",
+                      gap: 0,
+                      padding: 0,
+                      margin: 0,
+                      border: 0,
+                      borderRadius: 0,
+                      overflow: "hidden",
+                    }}
+                  >
+                    {ev.cover_image_url && (
+                      <div
+                        className="home-coming-up__banner"
+                        style={{
+                          width: "100%",
+                          height: "152px",
+                          backgroundImage: `linear-gradient(180deg, rgba(7, 22, 47, 0.14), rgba(7, 22, 47, 0.64)), url(${ev.cover_image_url})`,
+                          backgroundSize: "cover",
+                          backgroundPosition: "center",
+                          display: "block",
+                        }}
+                      />
+                    )}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: "16px",
+                        width: "100%",
+                        padding: ev.cover_image_url
+                          ? "16px 18px 14px"
+                          : "4px 18px 14px",
+                      }}
                     >
-                      {isGoing ? "Going" : "RSVP"}
-                      {isGoing && <Icon name="check" size={14} />}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </article>
+                      <div className="date-block">
+                        <strong>{parts.day}</strong>
+                        <span>{parts.month}</span>
+                      </div>
+                      <div className="event-info">
+                        <p className="eyebrow">
+                          {(ev.event_type || "MSGI EVENT").toUpperCase()}
+                        </p>
+                        <h3>{ev.title}</h3>
+                        <span>
+                          <Icon name="pin" size={14} />{" "}
+                          {ev.is_online ? "Online" : ev.venue || "MSGI Campus"}{" "}
+                          · {parts.time}
+                        </span>
+                        <div>
+                          <b>
+                            {isGoing ? "You’re registered" : "Open for RSVP"}
+                          </b>
+                          <button
+                            className={isGoing ? "rsvped" : ""}
+                            disabled={rsvpBusy}
+                            onClick={() => void handleRsvp(ev)}
+                          >
+                            {isGoing ? "Going" : "RSVP"}
+                            {isGoing && <Icon name="check" size={14} />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                );
+              }}
+            />
           ) : (
-            <article className="event-card">
+            <article className="event-card" style={{ padding: "0 18px 18px" }}>
               <div className="event-info">
                 <h3>No upcoming events scheduled</h3>
                 <span>New chapter meetups and webinars will appear here.</span>
@@ -784,6 +824,7 @@ function HomeScreen({
             </article>
           )}
         </GlassPanel>
+
         <button className="announcement" onClick={openEvents}>
           <span>
             <Icon name="spark" />
@@ -1281,7 +1322,6 @@ function MapScreen({
     });
   }, [markers, search, verifiedOnly, cityFilter, maxDistanceKm]);
 
-  // Card stays closed until a pin is explicitly tapped
   const selected = selectedId
     ? (filteredMarkers.find((m) => m.userId === selectedId) ?? null)
     : null;
@@ -1474,7 +1514,6 @@ function MapScreen({
       return;
     }
 
-    // 1. If an active alumnus matches directly, pan straight to them
     if (filteredMarkers.length === 1) {
       const match = filteredMarkers[0];
       setSelectedId(match.userId);
@@ -1484,7 +1523,6 @@ function MapScreen({
       return;
     }
 
-    // 2. Otherwise geocode the city / area name via OpenStreetMap Nominatim
     setSearchingPlace(true);
     setMapNote(null);
     try {
@@ -3324,6 +3362,39 @@ function useKeyboardOpen(): boolean {
   return open;
 }
 
+type VerifiedSession = Extract<MembershipSession, { status: "verified" }>;
+const CACHED_SESSION_KEY = "msgi_verified_session_v1";
+
+function loadCachedSession(): VerifiedSession | null {
+  try {
+    const raw = localStorage.getItem(CACHED_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as VerifiedSession;
+    if (parsed?.status === "verified" && parsed.account?.id) {
+      return parsed;
+    }
+  } catch {
+    // Ignore corrupted storage
+  }
+  return null;
+}
+
+function saveCachedSession(session: VerifiedSession): void {
+  try {
+    localStorage.setItem(CACHED_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function clearCachedSession(): void {
+  try {
+    localStorage.removeItem(CACHED_SESSION_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export default function App({
   services = disconnectedServices,
 }: {
@@ -3338,6 +3409,7 @@ export default function App({
     refreshProfile,
     isPasswordRecovery,
     clearPasswordRecovery,
+    loading: authBootLoading,
   } = useAuth();
 
   const keyboardOpen = useKeyboardOpen();
@@ -3347,14 +3419,29 @@ export default function App({
   const refreshProfileRef = useRef(refreshProfile);
   refreshProfileRef.current = refreshProfile;
 
-  const [account, setAccount] = useState(signedInAccount);
+  const [cachedInitial] = useState<VerifiedSession | null>(() =>
+    loadCachedSession(),
+  );
+  const [account, setAccount] = useState(
+    () => cachedInitial?.account ?? signedInAccount,
+  );
   const currentAlumniId: AlumniId = account.id;
-  const [signedIn, setSignedIn] = useState(false);
+  const [signedIn, setSignedIn] = useState(() => Boolean(cachedInitial));
+  const [walkthroughDone, setWalkthroughDone] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("msgi_walkthrough_done") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [authEntryView, setAuthEntryView] = useState<"register" | "login">(
     "register",
   );
   const [settings, setSettings] = useState<UserSettings>(() =>
-    withCurrentSession(loadSettings(account), false),
+    withCurrentSession(
+      loadSettings(cachedInitial?.account ?? signedInAccount),
+      false,
+    ),
   );
   const [screen, setScreen] = useState<Screen>("home");
   const [overlay, setOverlay] = useState<Overlay>("none");
@@ -3372,6 +3459,10 @@ export default function App({
     () => (parseResetLink(window.location.hash).requested ? "forgot" : "login"),
   );
   const [notificationUnread, setNotificationUnread] = useState(0);
+  const [liveAlertBanner, setLiveAlertBanner] = useState<{
+    title: string;
+    body: string;
+  } | null>(null);
   const [feedTarget, setFeedTarget] = useState<string | null>(null);
   const [feedCreationOpen, setFeedCreationOpen] = useState(false);
   const [eventTarget, setEventTarget] = useState<{
@@ -3435,6 +3526,43 @@ export default function App({
     role: settings.account.role,
     image: settings.account.avatar,
   };
+
+  const completeWalkthrough = (entry: "register" | "login") => {
+    try {
+      localStorage.setItem("msgi_walkthrough_done", "1");
+    } catch {
+      // Ignore storage restrictions
+    }
+    setWalkthroughDone(true);
+    setAuthEntryView(entry);
+    setAccessPage("login");
+  };
+
+  // Verify cached session with Supabase in the background without logging out on transient network errors
+  useEffect(() => {
+    if (!signedIn || authBootLoading) return;
+    let active = true;
+
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      if (!data.session && services.membershipAuth) {
+        clearCachedSession();
+        setSignedIn(false);
+      }
+    });
+
+    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") {
+        clearCachedSession();
+        setSignedIn(false);
+      }
+    });
+
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+  }, [signedIn, authBootLoading, services.membershipAuth]);
 
   useEffect(() => {
     if (!rsvpNotice) return;
@@ -3715,7 +3843,22 @@ export default function App({
         .catch(() => {});
     };
     refreshUnread();
-    return subscribeToNotifications(authUser.id, { onChange: refreshUnread });
+    return subscribeToNotifications(authUser.id, {
+      onInsert: (item) => {
+        setLiveAlertBanner({
+          title: item.title || "MSGI One",
+          body: item.body || "New community activity",
+        });
+        window.setTimeout(() => setLiveAlertBanner(null), 4200);
+        void showAppNotification({
+          title: item.title,
+          body: item.body,
+          targetType: item.targetType,
+          targetId: item.targetId,
+        });
+      },
+      onChange: refreshUnread,
+    });
   }, [signedIn, authUser?.id]);
 
   useEffect(() => {
@@ -4084,6 +4227,13 @@ export default function App({
     result: Extract<MembershipSession, { status: "verified" }>,
   ) => {
     const session = requireVerified(result);
+    saveCachedSession(session);
+    try {
+      localStorage.setItem("msgi_walkthrough_done", "1");
+    } catch {
+      // Ignore storage errors
+    }
+    setWalkthroughDone(true);
     setAccount(session.account);
     setSettings(withCurrentSession(loadSettings(session.account), true));
     setAuthNotice(null);
@@ -4096,6 +4246,7 @@ export default function App({
   };
 
   const logout = async (notice?: string) => {
+    clearCachedSession();
     if (services.membershipAuth) {
       await services.membershipAuth.signOut(new AbortController().signal);
     } else {
@@ -4261,6 +4412,11 @@ export default function App({
                 removeSharedProfileParam();
               }}
               onSignIn={() => setPublicViewDismissed(true)}
+            />
+          ) : !walkthroughDone && !linkNotice && !authNotice ? (
+            <Walkthrough
+              onGetStarted={() => completeWalkthrough("register")}
+              onLogin={() => completeWalkthrough("login")}
             />
           ) : (
             <AuthFlow
@@ -4508,48 +4664,99 @@ export default function App({
         unread: notificationUnread,
       }}
     >
-      <div className="app-stage app-stage--signed">
-        <div className="phone-shell">
-          {content}
-          {rsvpModalEvent && (
-            <EventRsvpModal
-              event={rsvpModalEvent}
-              account={settings.account}
-              onClose={() => setRsvpModalEvent(null)}
-              onSubmit={handleConfirmEventRsvp}
-            />
-          )}
-          {overlay === "none" &&
-            !keyboardOpen &&
-            !(screen === "feed" && feedCreationOpen) && (
-              <BottomNav
-                screen={screen}
-                setScreen={setScreen}
-                t={t}
-                inboxUnread={inboxUnread}
+      <CallProvider
+        currentUserId={authUser?.id ?? null}
+        currentUserName={settings.account.fullName}
+        currentUserAvatar={settings.account.avatar || null}
+      >
+        <div className="app-stage app-stage--signed">
+          <div className="phone-shell">
+            {content}
+            {rsvpModalEvent && (
+              <EventRsvpModal
+                event={rsvpModalEvent}
+                account={settings.account}
+                onClose={() => setRsvpModalEvent(null)}
+                onSubmit={handleConfirmEventRsvp}
               />
             )}
-          {exitHint && (
-            <div className="app-exit-toast" role="status">
-              Press back again to exit
+            {overlay === "none" &&
+              !keyboardOpen &&
+              !(screen === "feed" && feedCreationOpen) && (
+                <BottomNav
+                  screen={screen}
+                  setScreen={setScreen}
+                  t={t}
+                  inboxUnread={inboxUnread}
+                />
+              )}
+            {liveAlertBanner && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLiveAlertBanner(null);
+                  setOverlay("notifications");
+                }}
+                style={{
+                  position: "fixed",
+                  top: "max(14px, env(safe-area-inset-top, 14px))",
+                  left: "14px",
+                  right: "14px",
+                  zIndex: 125,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "10px",
+                  padding: "12px 14px",
+                  borderRadius: "16px",
+                  border: "1px solid rgba(216, 188, 131, 0.55)",
+                  background: "rgba(11, 31, 69, 0.96)",
+                  color: "#ffffff",
+                  textAlign: "left",
+                  boxShadow: "0 14px 32px rgba(7, 22, 47, 0.35)",
+                }}
+              >
+                <Icon name="bell" size={18} />
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <strong style={{ display: "block", fontSize: "0.84rem" }}>
+                    {liveAlertBanner.title}
+                  </strong>
+                  <small
+                    style={{
+                      display: "block",
+                      opacity: 0.85,
+                      fontSize: "0.76rem",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {liveAlertBanner.body}
+                  </small>
+                </span>
+              </button>
+            )}
+            {exitHint && (
+              <div className="app-exit-toast" role="status">
+                Press back again to exit
+              </div>
+            )}
+          </div>
+          <div className="desktop-note">
+            <Logo />
+            <h1>
+              Your MSGI community,
+              <br />
+              always within reach.
+            </h1>
+            <p>MSGI One · Verified Alumni Network</p>
+            <div className="desktop-pills">
+              <span>Verified network</span>
+              <span>Privacy first</span>
+              <span>Career focused</span>
             </div>
-          )}
-        </div>
-        <div className="desktop-note">
-          <Logo />
-          <h1>
-            Your MSGI community,
-            <br />
-            always within reach.
-          </h1>
-          <p>MSGI One · Verified Alumni Network</p>
-          <div className="desktop-pills">
-            <span>Verified network</span>
-            <span>Privacy first</span>
-            <span>Career focused</span>
           </div>
         </div>
-      </div>
+      </CallProvider>
     </NotificationNavigation.Provider>
   );
 }

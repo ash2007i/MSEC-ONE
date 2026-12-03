@@ -9,7 +9,6 @@ import {
 import { useServiceAction } from "../network/useServiceAction";
 import { requireService } from "../network/services";
 import { validateEmail } from "../settings/model";
-import { Icon } from "../ui/chrome";
 import googleLogo from "./google.svg";
 import { signInWithGoogle } from "../backend/auth";
 import { supabase } from "../backend/supabase";
@@ -26,6 +25,7 @@ import {
   type Registration,
 } from "./model";
 import "./auth.css";
+import { Icon, Logo } from "../ui/chrome";
 
 const disconnected =
   "Authentication is not connected. Email/password registration, Google sign-in and membership access-code verification require a configured backend. No account has been created or verified.";
@@ -121,6 +121,39 @@ export function AuthFlow({
     setForm({ ...blank, ...session.details, email: session.email });
     setVerifiedView(Object.keys(detailErrors(session.details)).length === 0);
   }
+
+  useEffect(() => {
+    if (!service) {
+      setChecking(false);
+      return;
+    }
+    const controller = new AbortController();
+    setRestoreError("");
+    void (async () => {
+      try {
+        // Fast local check (~5ms) so signed-out users don't wait 2–3s
+        const { data: localAuth } = await supabase.auth.getSession();
+        if (controller.signal.aborted) return;
+        if (!localAuth.session && restoreRetry === 0) {
+          setChecking(false);
+          return;
+        }
+
+        setChecking(true);
+        const session = await service.getSession(controller.signal);
+        if (!controller.signal.aborted && session) accept(session);
+      } catch {
+        if (!controller.signal.aborted)
+          setRestoreError(
+            "Your session could not be checked. Please try again before continuing.",
+          );
+      } finally {
+        if (!controller.signal.aborted) setChecking(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [service, restoreRetry]);
+
   useEffect(() => {
     if (!service) {
       setChecking(false);
@@ -250,6 +283,18 @@ export function AuthFlow({
   const disabled = action.busy || checking || Boolean(restoreError);
   return (
     <RecoveryShell compactTagline grainBackground>
+      {checking && (
+        <div
+          className="auth-checking-overlay"
+          role="status"
+          aria-live="polite"
+          aria-label="Restoring your MSGI One session"
+        >
+          <Logo />
+          <span className="spinner auth-checking-overlay__spinner" />
+          <p>Signing you in…</p>
+        </div>
+      )}
       <h1 className="membership-welcome">
         {register ? "Welcome to " : "Welcome back to "}
         <span className="membership-brand-name">MSGI ONE</span>

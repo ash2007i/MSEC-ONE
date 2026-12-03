@@ -96,6 +96,7 @@ export interface RankedFeedPost {
   post: FeedPost;
   score: number;
   matchReasons: string[];
+  isUnseen: boolean;
 }
 
 function matchesAny(haystack: string, words: string[]): boolean {
@@ -109,9 +110,18 @@ export function rankForYouPosts(
     followingIds: Set<string>;
     currentUserId: string | null;
     myCompany?: string;
+    seenPostIds?: Set<string>;
+    prioritizeUnseen?: boolean;
   },
 ): RankedFeedPost[] {
-  const { community, followingIds, currentUserId, myCompany } = options;
+  const {
+    community,
+    followingIds,
+    currentUserId,
+    myCompany,
+    seenPostIds,
+    prioritizeUnseen = true,
+  } = options;
   const now = Date.now();
   const noteTokens = (community?.mentorshipNote ?? "")
     .toLowerCase()
@@ -119,6 +129,9 @@ export function rankForYouPosts(
     .filter((token) => token.length >= 4);
 
   const scored: RankedFeedPost[] = posts.map((post) => {
+    const isOwn = Boolean(currentUserId && post.author_id === currentUserId);
+    const isUnseen = Boolean(seenPostIds && !isOwn && !seenPostIds.has(post.id));
+
     const haystack = [
       post.content,
       post.category ?? "",
@@ -181,7 +194,6 @@ export function rankForYouPosts(
       }
     }
 
-    // Social & community affinity
     let affinityScore = 0;
     if (followingIds.has(post.author_id)) affinityScore += 10;
     if (post.author?.is_verified) affinityScore += 4;
@@ -194,35 +206,38 @@ export function rankForYouPosts(
     }
     if (post.category === "Events") affinityScore += 5;
 
-    // Engagement momentum (comments weighted higher than likes)
     const engagementScore = Math.min(
       24,
-      post.like_count * 2 + post.comment_count * 3.5 + (post.image_url ? 3 : 0),
+      post.like_count * 2 + post.comment_count * 3.5 + (post.image_url ? 4 : 0),
     );
 
-    // Recency with gentle 72-hour half-life + boost for brand-new posts (< 6h)
     const createdMs = new Date(post.created_at).getTime();
     const ageHours = Number.isFinite(createdMs)
       ? Math.max(0, (now - createdMs) / 3_600_000)
       : 72;
     const decay = Math.exp(-ageHours / 72);
     const freshBoost = ageHours < 6 ? 12 : ageHours < 24 ? 5 : 0;
-    const ownRecentBoost =
-      currentUserId && post.author_id === currentUserId && ageHours < 1 ? 15 : 0;
+    const ownRecentBoost = isOwn && ageHours < 1 ? 15 : 0;
+
+    // Unseen posts (and especially unseen image/screenshot posts) rise to the top on refresh
+    const unseenBoost =
+      prioritizeUnseen && isUnseen ? (post.image_url ? 75 : 55) : 0;
 
     const rawScore =
-      (12 + preferenceScore + affinityScore + engagementScore) * (0.45 + 0.55 * decay) +
+      (12 + preferenceScore + affinityScore + engagementScore) *
+        (0.45 + 0.55 * decay) +
       freshBoost +
-      ownRecentBoost;
+      ownRecentBoost +
+      unseenBoost;
 
     return {
       post,
       score: rawScore,
       matchReasons: matchReasons.slice(0, 2),
+      isUnseen,
     };
   });
 
-  // Sort by score descending, then apply light author-spreading so one person doesn't flood the top
   scored.sort((a, b) => b.score - a.score);
   const authorCounts = new Map<string, number>();
   const diversified = scored.map((entry) => {
@@ -238,6 +253,8 @@ export function buildFollowingFeed(
   posts: FeedPost[],
   followingIds: Set<string>,
   currentUserId: string | null,
+  seenPostIds?: Set<string>,
+  prioritizeUnseen = true,
 ): RankedFeedPost[] {
   return posts
     .filter(
@@ -245,9 +262,18 @@ export function buildFollowingFeed(
         followingIds.has(post.author_id) ||
         (Boolean(currentUserId) && post.author_id === currentUserId),
     )
-    .sort(
-      (a, b) =>
-        new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
-    )
-    .map((post) => ({ post, score: 0, matchReasons: [] }));
+    .map((post) => {
+      const isOwn = Boolean(currentUserId && post.author_id === currentUserId);
+      const isUnseen = Boolean(seenPostIds && !isOwn && !seenPostIds.has(post.id));
+      return { post, score: 0, matchReasons: [], isUnseen };
+    })
+    .sort((a, b) => {
+      if (prioritizeUnseen && a.isUnseen !== b.isUnseen) {
+        return a.isUnseen ? -1 : 1;
+      }
+      return (
+        new Date(b.post.created_at).getTime() -
+        new Date(a.post.created_at).getTime()
+      );
+    });
 }

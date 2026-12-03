@@ -1,156 +1,393 @@
 /* BLUEPRINT-JS-START */
-// 🚀 Auto-generado para typescript: 12/3/2026, 1:30:05 PM
+// 🚀 Auto-generado para typescript: 12/3/2026, 8:59:57 PM
 
 'use strict';
 
-console.log('✅ 29 funciones y 0 clases detectadas');
+console.log('✅ 76 funciones y 1 clases detectadas');
 
 // Funciones interactivas
-function demo_feedPostExists() {
-    console.log('▶️ Ejecutando: feedPostExists()');
-    alert('Función feedPostExists() ejecutada');
+function demo_extractErrorMessage() {
+    console.log('▶️ Ejecutando: extractErrorMessage()');
+    alert('Función extractErrorMessage() ejecutada');
 }
 
-function demo_formatRelativeTime() {
-    console.log('▶️ Ejecutando: formatRelativeTime()');
-    alert('Función formatRelativeTime() ejecutada');
+function demo_getPublicShareBaseUrl() {
+    console.log('▶️ Ejecutando: getPublicShareBaseUrl()');
+    alert('Función getPublicShareBaseUrl() ejecutada');
 }
 
-function demo_sharePostContent() {
-    console.log('▶️ Ejecutando: sharePostContent()');
-    alert('Función sharePostContent() ejecutada');
+function demo_configured() {
+    console.log('▶️ Ejecutando: configured()');
+    alert('Función configured() ejecutada');
 }
 
-function demo_parsePostImages() {
-    console.log('▶️ Ejecutando: parsePostImages()');
-    alert('Función parsePostImages() ejecutada');
+function demo_withCurrentSession() {
+    console.log('▶️ Ejecutando: withCurrentSession()');
+    alert('Función withCurrentSession() ejecutada');
 }
 
-function demo_serializePostImages() {
-    console.log('▶️ Ejecutando: serializePostImages()');
-    alert('Función serializePostImages() ejecutada');
+function demo_removeSharedProfileParam() {
+    console.log('▶️ Ejecutando: removeSharedProfileParam()');
+    alert('Función removeSharedProfileParam() ejecutada');
 }
 
-function demo_collectImageSources() {
-    console.log('▶️ Ejecutando: collectImageSources()');
-    alert('Función collectImageSources() ejecutada');
+function demo_prefersDark() {
+    console.log('▶️ Ejecutando: prefersDark()');
+    alert('Función prefersDark() ejecutada');
 }
 
-function demo_toCompressedImageBlob() {
-    console.log('▶️ Ejecutando: toCompressedImageBlob()');
-    alert('Función toCompressedImageBlob() ejecutada');
+function demo_mapProfileToDirectoryPerson() {
+    console.log('▶️ Ejecutando: mapProfileToDirectoryPerson()');
+    alert('Función mapProfileToDirectoryPerson() ejecutada');
 }
 
-function demo_uploadFeedAttachments() {
-    console.log('▶️ Ejecutando: uploadFeedAttachments()');
-    alert('Función uploadFeedAttachments() ejecutada');
+function demo_formatEventDateParts() {
+    console.log('▶️ Ejecutando: formatEventDateParts()');
+    alert('Función formatEventDateParts() ejecutada');
 }
 
-function demo_countActivePreferences() {
-    console.log('▶️ Ejecutando: countActivePreferences()');
-    alert('Función countActivePreferences() ejecutada');
+function demo_getTimeGreeting() {
+    console.log('▶️ Ejecutando: getTimeGreeting()');
+    alert('Función getTimeGreeting() ejecutada');
 }
 
-function demo_LiveFeedPostCard() {
-    console.log('▶️ Ejecutando: LiveFeedPostCard()');
-    alert('Función LiveFeedPostCard() ejecutada');
+function demo_loadGoogleMapsApi() {
+    console.log('▶️ Ejecutando: loadGoogleMapsApi()');
+    alert('Función loadGoogleMapsApi() ejecutada');
 }
 
-function demo_toggleComments() {
-    console.log('▶️ Ejecutando: toggleComments()');
-    alert('Función toggleComments() ejecutada');
+function demo_loaded() {
+    console.log('▶️ Ejecutando: loaded()');
+    alert('Función loaded() ejecutada');
 }
 
-function demo_handleLike() {
-    console.log('▶️ Ejecutando: handleLike()');
-    alert('Función handleLike() ejecutada');
+function demo_loadLeafletApi() {
+    console.log('▶️ Ejecutando: loadLeafletApi()');
+    alert('Función loadLeafletApi() ejecutada');
 }
 
-function demo_handleAddComment() {
-    console.log('▶️ Ejecutando: handleAddComment()');
-    alert('Función handleAddComment() ejecutada');
+function demo_BottomNav() {
+    console.log('▶️ Ejecutando: BottomNav()');
+    alert('Función BottomNav() ejecutada');
 }
 
-function demo_handleDeleteComment() {
-    console.log('▶️ Ejecutando: handleDeleteComment()');
-    alert('Función handleDeleteComment() ejecutada');
+function demo_SectionHead() {
+    console.log('▶️ Ejecutando: SectionHead()');
+    alert('Función SectionHead() ejecutada');
 }
 
-function demo_handleShare() {
-    console.log('▶️ Ejecutando: handleShare()');
-    alert('Función handleShare() ejecutada');
+function demo_MainSectionHeader() {
+    console.log('▶️ Ejecutando: MainSectionHeader()');
+    alert('Función MainSectionHeader() ejecutada');
 }
 
-function demo_PostDetailView() {
-    console.log('▶️ Ejecutando: PostDetailView()');
-    alert('Función PostDetailView() ejecutada');
+function demo_HomeScreen() {
+    console.log('▶️ Ejecutando: HomeScreen()');
+    alert('Función HomeScreen() ejecutada');
 }
 
-function demo_handleAddComment() {
-    console.log('▶️ Ejecutando: handleAddComment()');
-    alert('Función handleAddComment() ejecutada');
+function demo_firstName() {
+    console.log('▶️ Ejecutando: firstName()');
+    alert('Función firstName() ejecutada');
 }
 
-function demo_handleDeleteComment() {
-    console.log('▶️ Ejecutando: handleDeleteComment()');
-    alert('Función handleDeleteComment() ejecutada');
+function demo_handleRsvp() {
+    console.log('▶️ Ejecutando: handleRsvp()');
+    alert('Función handleRsvp() ejecutada');
 }
 
-function demo_handleShare() {
-    console.log('▶️ Ejecutando: handleShare()');
-    alert('Función handleShare() ejecutada');
+function demo_DirectoryScreen() {
+    console.log('▶️ Ejecutando: DirectoryScreen()');
+    alert('Función DirectoryScreen() ejecutada');
 }
 
-function demo_PublishingOverlay() {
-    console.log('▶️ Ejecutando: PublishingOverlay()');
-    alert('Función PublishingOverlay() ejecutada');
+function demo_escapePinHtml() {
+    console.log('▶️ Ejecutando: escapePinHtml()');
+    alert('Función escapePinHtml() ejecutada');
 }
 
-function demo_CommunityFeed() {
-    console.log('▶️ Ejecutando: CommunityFeed()');
-    alert('Función CommunityFeed() ejecutada');
+function demo_getPinInitials() {
+    console.log('▶️ Ejecutando: getPinInitials()');
+    alert('Función getPinInitials() ejecutada');
 }
 
-function demo_outside() {
-    console.log('▶️ Ejecutando: outside()');
-    alert('Función outside() ejecutada');
+function demo_formatPinDistance() {
+    console.log('▶️ Ejecutando: formatPinDistance()');
+    alert('Función formatPinDistance() ejecutada');
 }
 
-function demo_openCreation() {
-    console.log('▶️ Ejecutando: openCreation()');
-    alert('Función openCreation() ejecutada');
+function demo_buildAvatarPinHtml() {
+    console.log('▶️ Ejecutando: buildAvatarPinHtml()');
+    alert('Función buildAvatarPinHtml() ejecutada');
 }
 
-function demo_handlePublishFromCreation() {
-    console.log('▶️ Ejecutando: handlePublishFromCreation()');
-    alert('Función handlePublishFromCreation() ejecutada');
+function demo_createGoogleAvatarPin() {
+    console.log('▶️ Ejecutando: createGoogleAvatarPin()');
+    alert('Función createGoogleAvatarPin() ejecutada');
 }
 
-function demo_handlePublishOpportunity() {
-    console.log('▶️ Ejecutando: handlePublishOpportunity()');
-    alert('Función handlePublishOpportunity() ejecutada');
+function demo_MapScreen() {
+    console.log('▶️ Ejecutando: MapScreen()');
+    alert('Función MapScreen() ejecutada');
 }
 
-function demo_handleToggleLike() {
-    console.log('▶️ Ejecutando: handleToggleLike()');
-    alert('Función handleToggleLike() ejecutada');
+function demo_activeFilterCount() {
+    console.log('▶️ Ejecutando: activeFilterCount()');
+    alert('Función activeFilterCount() ejecutada');
 }
 
-function demo_handleToggleFollow() {
-    console.log('▶️ Ejecutando: handleToggleFollow()');
-    alert('Función handleToggleFollow() ejecutada');
+function demo_bootMap() {
+    console.log('▶️ Ejecutando: bootMap()');
+    alert('Función bootMap() ejecutada');
 }
 
-function demo_handleDeletePost() {
-    console.log('▶️ Ejecutando: handleDeletePost()');
-    alert('Función handleDeletePost() ejecutada');
+function demo_gmaps() {
+    console.log('▶️ Ejecutando: gmaps()');
+    alert('Función gmaps() ejecutada');
 }
 
-function demo_handleCommentCountDelta() {
-    console.log('▶️ Ejecutando: handleCommentCountDelta()');
-    alert('Función handleCommentCountDelta() ejecutada');
+function demo_handleZoom() {
+    console.log('▶️ Ejecutando: handleZoom()');
+    alert('Función handleZoom() ejecutada');
 }
 
+function demo_handleMapSearch() {
+    console.log('▶️ Ejecutando: handleMapSearch()');
+    alert('Función handleMapSearch() ejecutada');
+}
+
+function demo_rows() {
+    console.log('▶️ Ejecutando: rows()');
+    alert('Función rows() ejecutada');
+}
+
+function demo_handleLocateMe() {
+    console.log('▶️ Ejecutando: handleLocateMe()');
+    alert('Función handleLocateMe() ejecutada');
+}
+
+function demo_InboxScreen() {
+    console.log('▶️ Ejecutando: InboxScreen()');
+    alert('Función InboxScreen() ejecutada');
+}
+
+function demo_ChatScreen() {
+    console.log('▶️ Ejecutando: ChatScreen()');
+    alert('Función ChatScreen() ejecutada');
+}
+
+function demo_ProfileScreen() {
+    console.log('▶️ Ejecutando: ProfileScreen()');
+    alert('Función ProfileScreen() ejecutada');
+}
+
+function demo_PersonProfile() {
+    console.log('▶️ Ejecutando: PersonProfile()');
+    alert('Función PersonProfile() ejecutada');
+}
+
+function demo_handleConnectAction() {
+    console.log('▶️ Ejecutando: handleConnectAction()');
+    alert('Función handleConnectAction() ejecutada');
+}
+
+function demo_handleMessage() {
+    console.log('▶️ Ejecutando: handleMessage()');
+    alert('Función handleMessage() ejecutada');
+}
+
+function demo_EventsScreen() {
+    console.log('▶️ Ejecutando: EventsScreen()');
+    alert('Función EventsScreen() ejecutada');
+}
+
+function demo_handleRsvp() {
+    console.log('▶️ Ejecutando: handleRsvp()');
+    alert('Función handleRsvp() ejecutada');
+}
+
+function demo_handleApply() {
+    console.log('▶️ Ejecutando: handleApply()');
+    alert('Función handleApply() ejecutada');
+}
+
+function demo_tileChar() {
+    console.log('▶️ Ejecutando: tileChar()');
+    alert('Función tileChar() ejecutada');
+}
+
+function demo_EventRsvpModal() {
+    console.log('▶️ Ejecutando: EventRsvpModal()');
+    alert('Función EventRsvpModal() ejecutada');
+}
+
+function demo_handleSubmit() {
+    console.log('▶️ Ejecutando: handleSubmit()');
+    alert('Función handleSubmit() ejecutada');
+}
+
+function demo_EditProfile() {
+    console.log('▶️ Ejecutando: EditProfile()');
+    alert('Función EditProfile() ejecutada');
+}
+
+function demo_handleConfirmCroppedAvatar() {
+    console.log('▶️ Ejecutando: handleConfirmCroppedAvatar()');
+    alert('Función handleConfirmCroppedAvatar() ejecutada');
+}
+
+function demo_updateSocialLink() {
+    console.log('▶️ Ejecutando: updateSocialLink()');
+    alert('Función updateSocialLink() ejecutada');
+}
+
+function demo_save() {
+    console.log('▶️ Ejecutando: save()');
+    alert('Función save() ejecutada');
+}
+
+function demo_useKeyboardOpen() {
+    console.log('▶️ Ejecutando: useKeyboardOpen()');
+    alert('Función useKeyboardOpen() ejecutada');
+}
+
+function demo_check() {
+    console.log('▶️ Ejecutando: check()');
+    alert('Función check() ejecutada');
+}
+
+function demo_onFocusOut() {
+    console.log('▶️ Ejecutando: onFocusOut()');
+    alert('Función onFocusOut() ejecutada');
+}
+
+function demo_loadCachedSession() {
+    console.log('▶️ Ejecutando: loadCachedSession()');
+    alert('Función loadCachedSession() ejecutada');
+}
+
+function demo_saveCachedSession() {
+    console.log('▶️ Ejecutando: saveCachedSession()');
+    alert('Función saveCachedSession() ejecutada');
+}
+
+function demo_clearCachedSession() {
+    console.log('▶️ Ejecutando: clearCachedSession()');
+    alert('Función clearCachedSession() ejecutada');
+}
+
+function demo_App() {
+    console.log('▶️ Ejecutando: App()');
+    alert('Función App() ejecutada');
+}
+
+function demo_completeWalkthrough() {
+    console.log('▶️ Ejecutando: completeWalkthrough()');
+    alert('Función completeWalkthrough() ejecutada');
+}
+
+function demo_refreshInboxBadge() {
+    console.log('▶️ Ejecutando: refreshInboxBadge()');
+    alert('Función refreshInboxBadge() ejecutada');
+}
+
+function demo_onHashChange() {
+    console.log('▶️ Ejecutando: onHashChange()');
+    alert('Función onHashChange() ejecutada');
+}
+
+function demo_refreshUnread() {
+    console.log('▶️ Ejecutando: refreshUnread()');
+    alert('Función refreshUnread() ejecutada');
+}
+
+function demo_returnToLogin() {
+    console.log('▶️ Ejecutando: returnToLogin()');
+    alert('Función returnToLogin() ejecutada');
+}
+
+function demo_onChange() {
+    console.log('▶️ Ejecutando: onChange()');
+    alert('Función onChange() ejecutada');
+}
+
+function demo_saveSocialLinks() {
+    console.log('▶️ Ejecutando: saveSocialLinks()');
+    alert('Función saveSocialLinks() ejecutada');
+}
+
+function demo_openPerson() {
+    console.log('▶️ Ejecutando: openPerson()');
+    alert('Función openPerson() ejecutada');
+}
+
+function demo_openEventsOverlay() {
+    console.log('▶️ Ejecutando: openEventsOverlay()');
+    alert('Función openEventsOverlay() ejecutada');
+}
+
+function demo_openChat() {
+    console.log('▶️ Ejecutando: openChat()');
+    alert('Función openChat() ejecutada');
+}
+
+function demo_handleMessageUser() {
+    console.log('▶️ Ejecutando: handleMessageUser()');
+    alert('Función handleMessageUser() ejecutada');
+}
+
+function demo_openSettings() {
+    console.log('▶️ Ejecutando: openSettings()');
+    alert('Función openSettings() ejecutada');
+}
+
+function demo_openNotificationTarget() {
+    console.log('▶️ Ejecutando: openNotificationTarget()');
+    alert('Función openNotificationTarget() ejecutada');
+}
+
+function demo_settingsBack() {
+    console.log('▶️ Ejecutando: settingsBack()');
+    alert('Función settingsBack() ejecutada');
+}
+
+function demo_handleIncomingUrl() {
+    console.log('▶️ Ejecutando: handleIncomingUrl()');
+    alert('Función handleIncomingUrl() ejecutada');
+}
+
+function demo_closePreview() {
+    console.log('▶️ Ejecutando: closePreview()');
+    alert('Función closePreview() ejecutada');
+}
+
+function demo_editPrivacyFromPreview() {
+    console.log('▶️ Ejecutando: editPrivacyFromPreview()');
+    alert('Función editPrivacyFromPreview() ejecutada');
+}
+
+function demo_openWebsitePreview() {
+    console.log('▶️ Ejecutando: openWebsitePreview()');
+    alert('Función openWebsitePreview() ejecutada');
+}
+
+function demo_signIn() {
+    console.log('▶️ Ejecutando: signIn()');
+    alert('Función signIn() ejecutada');
+}
+
+function demo_logout() {
+    console.log('▶️ Ejecutando: logout()');
+    alert('Función logout() ejecutada');
+}
+
+function demo_deleteAccount() {
+    console.log('▶️ Ejecutando: deleteAccount()');
+    alert('Función deleteAccount() ejecutada');
+}
+
+// Clases detectadas
+console.log('📦 Clase: AvatarPinOverlay');
 
 // 🛒 Lógica de Tienda Automática con MockServer
 function addToCart(product, price) {

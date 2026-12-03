@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Capacitor } from "@capacitor/core";
+import { Share } from "@capacitor/share";
 import { FeedCreation } from "./creation/FeedCreation";
 import {
   Avatar,
@@ -45,6 +47,31 @@ type FeedFilter = "For You" | "Following";
 
 export const feedPostExists = (id: string) => Boolean(id && id.trim());
 
+const SEEN_POSTS_STORAGE_KEY = "msgi_seen_posts_v1";
+
+function loadSeenPostIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(SEEN_POSTS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw) as unknown;
+    if (Array.isArray(arr)) {
+      return new Set(arr.filter((v): v is string => typeof v === "string"));
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return new Set();
+}
+
+function persistSeenPostIds(ids: Set<string>): void {
+  try {
+    const trimmed = Array.from(ids).slice(-300);
+    localStorage.setItem(SEEN_POSTS_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
 const creationActions: { key: CreationKind; label: string; icon: IconName }[] =
   [
     { key: "post", label: "Create a Post", icon: "image" },
@@ -76,9 +103,36 @@ async function sharePostContent(
   content: string,
   postId: string,
 ): Promise<string> {
-  const shareUrl = `${window.location.origin}/#post-${postId}`;
-  const shareText = `${authorName} on MSGI One:\n${content}\n\n${shareUrl}`;
+  const baseUrl =
+    typeof window !== "undefined" &&
+    !Capacitor.isNativePlatform() &&
+    window.location.hostname !== "localhost"
+      ? window.location.origin
+      : "https://msgione.app";
+  const shareUrl = `${baseUrl}/#post-${postId}`;
+  const snippet = content.trim().slice(0, 240);
+  const shareText = `${authorName} on MSGI One:\n${snippet}`;
 
+  // 1. Native Android / iOS system share sheet (WhatsApp, Instagram, Messages, Gmail, etc.)
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await Share.share({
+        title: `Post by ${authorName} · MSGI One`,
+        text: shareText,
+        url: shareUrl,
+        dialogTitle: "Share post via",
+      });
+      return "";
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : "";
+      if (msg.includes("cancel") || msg.includes("abort")) {
+        return "";
+      }
+      // Fall through to clipboard copy if share sheet was unavailable
+    }
+  }
+
+  // 2. Web Share API on mobile browsers
   if (
     typeof navigator !== "undefined" &&
     typeof navigator.share === "function"
@@ -86,21 +140,22 @@ async function sharePostContent(
     try {
       await navigator.share({
         title: `Post by ${authorName} · MSGI One`,
-        text: `${authorName}: ${content}`,
+        text: shareText,
         url: shareUrl,
       });
-      return "Post shared!";
+      return "";
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         return "";
       }
-      // Fall through to clipboard copy if WebView blocks navigator.share
     }
   }
 
+  // 3. Clipboard fallback
+  const fullClipboardText = `${shareText}\n\n${shareUrl}`;
   try {
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(shareText);
+      await navigator.clipboard.writeText(fullClipboardText);
       return "Post link copied to clipboard!";
     }
   } catch {
@@ -109,7 +164,7 @@ async function sharePostContent(
 
   try {
     const ta = document.createElement("textarea");
-    ta.value = shareText;
+    ta.value = fullClipboardText;
     ta.style.position = "fixed";
     ta.style.opacity = "0";
     document.body.appendChild(ta);
@@ -363,6 +418,171 @@ function countActivePreferences(community?: CommunitySettings): number {
   );
 }
 
+/** LinkedIn-style responsive photo grid (1 full-bleed, 2 split, 3 collage, 4+ grid with +N) */
+function LinkedInMediaGrid({
+  images,
+  authorName,
+  onOpenImage,
+}: {
+  images: string[];
+  authorName: string;
+  onOpenImage: (index: number) => void;
+}) {
+  if (images.length === 0) return null;
+
+  const shown = images.slice(0, 4);
+  const count = shown.length;
+  const extraCount = images.length - 4;
+
+  return (
+    <div
+      className={`feed-li-grid feed-li-grid--${count}`}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {shown.map((url, idx) => {
+        const showOverflow = idx === 3 && extraCount > 0;
+        return (
+          <button
+            key={`${url}-${idx}`}
+            type="button"
+            className="feed-li-grid__cell"
+            aria-label={`View photo ${idx + 1} of ${images.length} from ${authorName}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenImage(idx);
+            }}
+          >
+            <img
+              src={url}
+              alt={`Attachment ${idx + 1} from ${authorName}`}
+              loading="lazy"
+            />
+            {showOverflow && (
+              <span className="feed-li-grid__more">+{extraCount}</span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Fullscreen lightbox viewer for inspecting feed photos & screenshots */
+function FeedImageLightbox({
+  images,
+  initialIndex,
+  authorName,
+  caption,
+  onClose,
+}: {
+  images: string[];
+  initialIndex: number;
+  authorName: string;
+  caption?: string;
+  onClose: () => void;
+}) {
+  const [index, setIndex] = useState(initialIndex);
+  const touchStartX = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      else if (e.key === "ArrowRight") {
+        setIndex((i) => (i + 1) % images.length);
+      } else if (e.key === "ArrowLeft") {
+        setIndex((i) => (i - 1 + images.length) % images.length);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [images.length, onClose]);
+
+  return (
+    <div
+      className="feed-lightbox"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Photo ${index + 1} of ${images.length} by ${authorName}`}
+      onClick={onClose}
+      onTouchStart={(e) => {
+        touchStartX.current = e.touches[0]?.clientX ?? null;
+      }}
+      onTouchEnd={(e) => {
+        const start = touchStartX.current;
+        touchStartX.current = null;
+        if (start === null || images.length <= 1) return;
+        const dx = (e.changedTouches[0]?.clientX ?? start) - start;
+        if (dx < -40) setIndex((i) => (i + 1) % images.length);
+        else if (dx > 40)
+          setIndex((i) => (i - 1 + images.length) % images.length);
+      }}
+    >
+      <div className="feed-lightbox__top" onClick={(e) => e.stopPropagation()}>
+        <div>
+          <strong>{authorName}</strong>
+          {images.length > 1 && (
+            <span>
+              {index + 1} / {images.length}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          className="feed-lightbox__close"
+          aria-label="Close image viewer"
+          onClick={onClose}
+        >
+          <Icon name="close" size={20} />
+        </button>
+      </div>
+
+      <div
+        className="feed-lightbox__stage"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {images.length > 1 && (
+          <button
+            type="button"
+            className="feed-lightbox__nav feed-lightbox__nav--prev"
+            aria-label="Previous photo"
+            onClick={() =>
+              setIndex((i) => (i - 1 + images.length) % images.length)
+            }
+          >
+            <Icon name="chevron" size={22} className="back-icon" />
+          </button>
+        )}
+
+        <img
+          src={images[index]}
+          alt={`Photo ${index + 1} from ${authorName}`}
+          className="feed-lightbox__img"
+        />
+
+        {images.length > 1 && (
+          <button
+            type="button"
+            className="feed-lightbox__nav feed-lightbox__nav--next"
+            aria-label="Next photo"
+            onClick={() => setIndex((i) => (i + 1) % images.length)}
+          >
+            <Icon name="chevron" size={22} />
+          </button>
+        )}
+      </div>
+
+      {caption && (
+        <p
+          className="feed-lightbox__caption"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {caption}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function LiveFeedPostCard({
   post,
   currentUserId,
@@ -370,7 +590,9 @@ function LiveFeedPostCard({
   followBusy,
   onToggleFollow,
   matchReasons,
+  isUnseen,
   onOpenPost,
+  onOpenLightbox,
   onToggleLike,
   onDeletePost,
   onCommentCountDelta,
@@ -382,7 +604,14 @@ function LiveFeedPostCard({
   followBusy: boolean;
   onToggleFollow: (authorId: string) => Promise<void>;
   matchReasons: string[];
+  isUnseen: boolean;
   onOpenPost: (postId: string) => void;
+  onOpenLightbox: (
+    images: string[],
+    startIndex: number,
+    authorName: string,
+    caption: string,
+  ) => void;
   onToggleLike: (postId: string) => Promise<void>;
   onDeletePost: (postId: string) => Promise<boolean>;
   onCommentCountDelta: (postId: string, delta: number) => void;
@@ -399,7 +628,7 @@ function LiveFeedPostCard({
 
   const images = parsePostImages(post.image_url);
   const isLongText =
-    post.content.length > 140 || post.content.split("\n").length > 3;
+    post.content.length > 180 || post.content.split("\n").length > 3;
 
   const authorPerson: AvatarPerson = {
     name: post.author?.full_name?.trim() || "MSGI Member",
@@ -423,7 +652,7 @@ function LiveFeedPostCard({
   const toggleComments = () => {
     const next = !commentsOpen;
     setCommentsOpen(next);
-    if (next && comments.length === 0) {
+    if (next) {
       void loadComments();
     }
   };
@@ -444,7 +673,9 @@ function LiveFeedPostCard({
     setSubmittingComment(true);
     try {
       const created = await addPostComment(post.id, trimmed);
-      setComments((prev) => [...prev, created]);
+      setComments((prev) =>
+        prev.some((c) => c.id === created.id) ? prev : [...prev, created],
+      );
       setCommentText("");
       onCommentCountDelta(post.id, 1);
     } catch (err) {
@@ -474,7 +705,11 @@ function LiveFeedPostCard({
   };
 
   return (
-    <article className="feed-post" id={`network-post-${post.id}`} tabIndex={-1}>
+    <article
+      className={`feed-post ${isUnseen ? "feed-post--unseen" : ""}`}
+      id={`network-post-${post.id}`}
+      tabIndex={-1}
+    >
       <div className="feed-post__author">
         <Avatar person={authorPerson} size="lg" />
         <div>
@@ -485,6 +720,7 @@ function LiveFeedPostCard({
                 <Icon name="check" size={9} />
               </span>
             )}
+            {isUnseen && <span className="feed-unseen-badge">New</span>}
           </strong>
           <small>
             {post.author?.headline || "MSGI Member"}
@@ -620,31 +856,18 @@ function LiveFeedPostCard({
           {post.content}
         </p>
 
-        {images.length > 0 && (
-          <div className="feed-post__thumbs">
-            {images.slice(0, 4).map((url, idx) => (
-              <span
-                className="feed-post__thumb"
-                key={`${post.id}-thumb-${idx}`}
-              >
-                <img
-                  src={url}
-                  alt={`Attachment ${idx + 1} from ${authorPerson.name}`}
-                />
-                {idx === 3 && images.length > 4 && (
-                  <b className="feed-post__thumb-more">+{images.length - 4}</b>
-                )}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {(isLongText || images.length > 0) && (
-          <span className="feed-post__readmore">
-            {isLongText ? "Read full post" : "Open post"}
-          </span>
-        )}
+        {isLongText && <span className="feed-post__readmore">...see more</span>}
       </div>
+
+      {images.length > 0 && (
+        <LinkedInMediaGrid
+          images={images}
+          authorName={authorPerson.name}
+          onOpenImage={(idx) =>
+            onOpenLightbox(images, idx, authorPerson.name, post.content)
+          }
+        />
+      )}
 
       <div className="feed-post__actions">
         <button
@@ -793,6 +1016,7 @@ function PostDetailView({
   followBusy,
   onToggleFollow,
   onBack,
+  onOpenLightbox,
   onToggleLike,
   onDeletePost,
   onCommentCountDelta,
@@ -805,6 +1029,12 @@ function PostDetailView({
   followBusy: boolean;
   onToggleFollow: (authorId: string) => Promise<void>;
   onBack: () => void;
+  onOpenLightbox: (
+    images: string[],
+    startIndex: number,
+    authorName: string,
+    caption: string,
+  ) => void;
   onToggleLike: (postId: string) => Promise<void>;
   onDeletePost: (postId: string) => Promise<boolean>;
   onCommentCountDelta: (postId: string, delta: number) => void;
@@ -847,7 +1077,9 @@ function PostDetailView({
     setSubmitting(true);
     try {
       const created = await addPostComment(post.id, trimmed);
-      setComments((prev) => [...prev, created]);
+      setComments((prev) =>
+        prev.some((c) => c.id === created.id) ? prev : [...prev, created],
+      );
       setCommentText("");
       onCommentCountDelta(post.id, 1);
     } finally {
@@ -972,16 +1204,13 @@ function PostDetailView({
           </p>
 
           {images.length > 0 && (
-            <div className="feed-detail-gallery">
-              {images.map((url, idx) => (
-                <img
-                  key={`${post.id}-full-${idx}`}
-                  className="feed-detail-image"
-                  src={url}
-                  alt={`Attachment ${idx + 1} from ${authorPerson.name}`}
-                />
-              ))}
-            </div>
+            <LinkedInMediaGrid
+              images={images}
+              authorName={authorPerson.name}
+              onOpenImage={(idx) =>
+                onOpenLightbox(images, idx, authorPerson.name, post.content)
+              }
+            />
           )}
 
           <div className="feed-post__actions">
@@ -1159,6 +1388,10 @@ export function CommunityFeed({
   const { user, profile: authProfile } = useAuth();
   const [filter, setFilter] = useState<FeedFilter>("For You");
   const [posts, setPosts] = useState<BackendFeedPost[]>([]);
+  const [seenSnapshot, setSeenSnapshot] = useState<Set<string>>(() =>
+    loadSeenPostIds(),
+  );
+  const [hasNewRemotePosts, setHasNewRemotePosts] = useState(false);
   const [followingIds, setFollowingIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -1167,6 +1400,8 @@ export function CommunityFeed({
   );
   const [members, setMembers] = useState<AvatarPerson[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [pullDistance, setPullDistance] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
@@ -1174,20 +1409,46 @@ export function CommunityFeed({
   const [createOpen, setCreateOpen] = useState(false);
   const [workflow, setWorkflow] = useState<CreationKind | null>(null);
   const [openPostId, setOpenPostId] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    images: string[];
+    index: number;
+    authorName: string;
+    caption: string;
+  } | null>(null);
   const [postDraft, setPostDraft] = useState(emptyPost);
   const [eventDraft, setEventDraft] = useState(emptyEvent);
   const [opportunityDraft, setOpportunityDraft] = useState(emptyOpportunity);
   const [companyOptions, setCompanyOptions] = useState<string[]>([]);
   const [initialAttachments, setInitialAttachments] = useState(false);
+
   const creationMenu = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
+  const feedScrollRef = useRef<HTMLElement>(null);
+  const touchStartYRef = useRef<number | null>(null);
 
-  const loadFeed = useCallback(async () => {
-    setLoading(true);
+  const loadFeed = useCallback(async (isRefresh = false) => {
+    if (isRefresh) {
+      setRefreshing(true);
+      // Snapshot currently seen IDs right before pulling fresh posts so unseen items jump to top
+      setSeenSnapshot(loadSeenPostIds());
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const list = await getFeedPosts({ limit: 50 });
-      setPosts(list.filter((p) => p.category !== "Events"));
+      const list = await getFeedPosts({ limit: 60 });
+      const visible = list.filter((p) => p.category !== "Events");
+      setPosts(visible);
+      setHasNewRemotePosts(false);
+
+      // Record loaded posts as seen for the *next* refresh cycle after a brief view delay
+      window.setTimeout(() => {
+        const nextSeen = loadSeenPostIds();
+        for (const p of visible) {
+          nextSeen.add(p.id);
+        }
+        persistSeenPostIds(nextSeen);
+      }, 1800);
     } catch (err) {
       setError(
         err instanceof Error
@@ -1196,11 +1457,12 @@ export function CommunityFeed({
       );
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadFeed();
+    void loadFeed(false);
     void getMyFollowingIds()
       .then((ids) => setFollowingIds(new Set(ids)))
       .catch(() => {});
@@ -1226,6 +1488,54 @@ export function CommunityFeed({
       .catch(() => {});
   }, [loadFeed]);
 
+  // Real-time live updates for likes, comments, and new posts
+  useEffect(() => {
+    const channel = supabase
+      .channel("feed-realtime-engagement")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "post_likes" },
+        (payload) => {
+          const row = payload.new as { post_id?: string; user_id?: string };
+          if (!row?.post_id || row.user_id === user?.id) return;
+          setPosts((curr) =>
+            curr.map((p) =>
+              p.id === row.post_id ? { ...p, like_count: p.like_count + 1 } : p,
+            ),
+          );
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "post_comments" },
+        (payload) => {
+          const row = payload.new as { post_id?: string; author_id?: string };
+          if (!row?.post_id || row.author_id === user?.id) return;
+          setPosts((curr) =>
+            curr.map((p) =>
+              p.id === row.post_id
+                ? { ...p, comment_count: p.comment_count + 1 }
+                : p,
+            ),
+          );
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "posts" },
+        (payload) => {
+          const row = payload.new as { id?: string; author_id?: string };
+          if (!row?.id || row.author_id === user?.id) return;
+          setHasNewRemotePosts(true);
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [user?.id]);
+
   useEffect(() => {
     if (!feedNotice) return;
     const timer = window.setTimeout(() => setFeedNotice(null), 4000);
@@ -1233,9 +1543,9 @@ export function CommunityFeed({
   }, [feedNotice]);
 
   useEffect(() => {
-    onCreationChange?.(Boolean(workflow || openPostId));
+    onCreationChange?.(Boolean(workflow || openPostId || lightbox));
     return () => onCreationChange?.(false);
-  }, [workflow, openPostId, onCreationChange]);
+  }, [workflow, openPostId, lightbox, onCreationChange]);
 
   useEffect(() => {
     if (!createOpen) return;
@@ -1264,7 +1574,6 @@ export function CommunityFeed({
   }
 
   const handlePublishFromCreation = async (preview: FeedPreview) => {
-    // Capture the matching draft snapshot BEFORE closing FeedCreation so blob URLs stay valid
     const draftSnapshot = preview.kind === "event" ? eventDraft : postDraft;
     setPublishing(true);
     setUploadStatus(
@@ -1338,7 +1647,7 @@ export function CommunityFeed({
         });
         setPostDraft(emptyPost);
         setWorkflow(null);
-        await loadFeed();
+        await loadFeed(true);
         setFeedNotice(
           photoCount > 0
             ? `Post published with ${photoCount} photo${photoCount > 1 ? "s" : ""}!`
@@ -1459,7 +1768,7 @@ export function CommunityFeed({
       await togglePostLike(postId);
     } catch (err) {
       console.error("Like failed:", err);
-      await loadFeed();
+      await loadFeed(true);
     }
   };
 
@@ -1524,13 +1833,21 @@ export function CommunityFeed({
 
   const rankedPosts = useMemo(() => {
     if (filter === "Following") {
-      return buildFollowingFeed(posts, followingIds, user?.id ?? null);
+      return buildFollowingFeed(
+        posts,
+        followingIds,
+        user?.id ?? null,
+        seenSnapshot,
+        true,
+      );
     }
     return rankForYouPosts(posts, {
       community: communityPreferences,
       followingIds,
       currentUserId: user?.id ?? null,
       myCompany: authProfile?.company ?? undefined,
+      seenPostIds: seenSnapshot,
+      prioritizeUnseen: true,
     });
   }, [
     filter,
@@ -1539,6 +1856,7 @@ export function CommunityFeed({
     user?.id,
     communityPreferences,
     authProfile?.company,
+    seenSnapshot,
   ]);
 
   const activePrefCount = useMemo(
@@ -1597,29 +1915,100 @@ export function CommunityFeed({
 
   if (activePost)
     return (
-      <PostDetailView
-        post={activePost}
-        currentUserId={user?.id ?? null}
-        isFollowing={followingIds.has(activePost.author_id)}
-        followBusy={followBusyIds.has(activePost.author_id)}
-        onToggleFollow={handleToggleFollow}
-        onBack={() => setOpenPostId(null)}
-        onToggleLike={handleToggleLike}
-        onDeletePost={handleDeletePost}
-        onCommentCountDelta={handleCommentCountDelta}
-        onShareNotice={(msg) => setFeedNotice(msg)}
-        notice={feedNotice}
-      />
+      <>
+        <PostDetailView
+          post={activePost}
+          currentUserId={user?.id ?? null}
+          isFollowing={followingIds.has(activePost.author_id)}
+          followBusy={followBusyIds.has(activePost.author_id)}
+          onToggleFollow={handleToggleFollow}
+          onBack={() => setOpenPostId(null)}
+          onOpenLightbox={(images, index, authorName, caption) =>
+            setLightbox({ images, index, authorName, caption })
+          }
+          onToggleLike={handleToggleLike}
+          onDeletePost={handleDeletePost}
+          onCommentCountDelta={handleCommentCountDelta}
+          onShareNotice={(msg) => setFeedNotice(msg)}
+          notice={feedNotice}
+        />
+        {lightbox && (
+          <FeedImageLightbox
+            images={lightbox.images}
+            initialIndex={lightbox.index}
+            authorName={lightbox.authorName}
+            caption={lightbox.caption}
+            onClose={() => setLightbox(null)}
+          />
+        )}
+      </>
     );
 
   return (
-    <div className="screen feed-screen">
+    <div
+      className="screen feed-screen"
+      ref={(el) => {
+        feedScrollRef.current = el;
+      }}
+      onTouchStart={(e) => {
+        if (refreshing) return;
+        const scrollTop = feedScrollRef.current?.scrollTop ?? 0;
+        if (scrollTop <= 2) {
+          touchStartYRef.current = e.touches[0]?.clientY ?? null;
+        } else {
+          touchStartYRef.current = null;
+        }
+      }}
+      onTouchMove={(e) => {
+        if (touchStartYRef.current === null || refreshing) return;
+        const scrollTop = feedScrollRef.current?.scrollTop ?? 0;
+        if (scrollTop > 2) {
+          touchStartYRef.current = null;
+          setPullDistance(0);
+          return;
+        }
+        const currentY = e.touches[0]?.clientY ?? touchStartYRef.current;
+        const dy = currentY - touchStartYRef.current;
+        if (dy > 0) {
+          setPullDistance(Math.min(92, Math.round(dy * 0.52)));
+        }
+      }}
+      onTouchEnd={() => {
+        const pulled = pullDistance;
+        touchStartYRef.current = null;
+        setPullDistance(0);
+        if (pulled >= 56 && !refreshing) {
+          void loadFeed(true);
+        }
+      }}
+    >
       <section className="feed-hero curved-header">
         <MainHeader person={profile} onProfile={onProfile} />
-        <div className="feed-heading">
+        <div
+          className="feed-heading"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+          }}
+        >
           <h1>
             Community <em>Feed</em>
           </h1>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Refresh feed for unseen posts"
+            title="Refresh feed"
+            disabled={refreshing}
+            onClick={() => void loadFeed(true)}
+          >
+            <Icon
+              name="refresh"
+              size={18}
+              className={refreshing ? "feed-spin" : ""}
+            />
+          </button>
         </div>
         <div className="feed-filters" aria-label="Feed categories">
           {(["For You", "Following"] as FeedFilter[]).map((item) => (
@@ -1636,6 +2025,43 @@ export function CommunityFeed({
       </section>
 
       <main className="feed-content">
+        {(pullDistance > 6 || refreshing) && (
+          <div
+            className="feed-ptr"
+            role="status"
+            style={{
+              height: refreshing ? "44px" : `${Math.max(28, pullDistance)}px`,
+            }}
+          >
+            <Icon
+              name="refresh"
+              size={16}
+              className={refreshing ? "feed-spin" : ""}
+            />
+            <span>
+              {refreshing
+                ? "Pulling unseen posts & screenshots…"
+                : pullDistance >= 56
+                  ? "Release to load unseen posts"
+                  : "Pull down for new posts"}
+            </span>
+          </div>
+        )}
+
+        {hasNewRemotePosts && !refreshing && (
+          <button
+            type="button"
+            className="feed-new-pill"
+            onClick={() => {
+              feedScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+              void loadFeed(true);
+            }}
+          >
+            <Icon name="spark" size={14} />
+            <span>New posts available · Tap to load</span>
+          </button>
+        )}
+
         <section className="feed-composer" aria-label="Create a post">
           <Avatar person={profile} size="md" />
           <button
@@ -1697,7 +2123,7 @@ export function CommunityFeed({
           <div className="error-banner" role="alert">
             <span>{error}</span>
             <button
-              onClick={() => void loadFeed()}
+              onClick={() => void loadFeed(true)}
               style={{ marginLeft: "auto" }}
             >
               Retry
@@ -1772,7 +2198,7 @@ export function CommunityFeed({
               </button>
             </div>
           ) : (
-            rankedPosts.map(({ post, matchReasons }) => (
+            rankedPosts.map(({ post, matchReasons, isUnseen }) => (
               <LiveFeedPostCard
                 key={post.id}
                 post={post}
@@ -1781,7 +2207,11 @@ export function CommunityFeed({
                 followBusy={followBusyIds.has(post.author_id)}
                 onToggleFollow={handleToggleFollow}
                 matchReasons={filter === "For You" ? matchReasons : []}
+                isUnseen={isUnseen}
                 onOpenPost={(postId) => setOpenPostId(postId)}
+                onOpenLightbox={(images, index, authorName, caption) =>
+                  setLightbox({ images, index, authorName, caption })
+                }
                 onToggleLike={handleToggleLike}
                 onDeletePost={handleDeletePost}
                 onCommentCountDelta={handleCommentCountDelta}
@@ -1791,6 +2221,16 @@ export function CommunityFeed({
           )}
         </div>
       </main>
+
+      {lightbox && (
+        <FeedImageLightbox
+          images={lightbox.images}
+          initialIndex={lightbox.index}
+          authorName={lightbox.authorName}
+          caption={lightbox.caption}
+          onClose={() => setLightbox(null)}
+        />
+      )}
 
       <div
         ref={creationMenu}

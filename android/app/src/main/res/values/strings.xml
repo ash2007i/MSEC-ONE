@@ -4,4 +4,6 @@
     <string name="title_activity_main">MSGI One</string>
     <string name="package_name">com.msgi.one</string>
     <string name="custom_url_scheme">com.msgi.one</string>
+    <string name="supabase_call_push_url">https://vtdrwsdjtfleaslrmhxk.supabase.co/functions/v1/send-call-push</string>
+    <string name="supabase_anon_key">sb_publishable_zuJP3iP38ZkckH4QG1q61Q_ZfWD-9NP</string>
 </resources>

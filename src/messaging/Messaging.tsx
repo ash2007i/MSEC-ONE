@@ -38,6 +38,7 @@ import {
   type Profile,
 } from "../backend/profile";
 import { supabase } from "../backend/supabase";
+import { useCall, type CallMode } from "./CallManager";
 import "./messaging.css";
 
 export type ActiveChatTarget = {
@@ -49,7 +50,6 @@ export type ActiveChatTarget = {
 };
 
 type DirectoryMember = Profile & { academicRecords: AcademicRecord[] };
-type CallMode = "audio" | "video";
 
 function formatChatTime(iso: string): string {
   const date = new Date(iso);
@@ -151,7 +151,7 @@ function CallSvgIcon({
   kind,
   size = 18,
 }: {
-  kind: "phone" | "video" | "phoneOff" | "mic" | "micOff" | "videoOff" | "ban";
+  kind: "phone" | "video" | "ban";
   size?: number;
 }) {
   if (kind === "phone") {
@@ -189,85 +189,6 @@ function CallSvgIcon({
       </svg>
     );
   }
-  if (kind === "videoOff") {
-    return (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden
-      >
-        <path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2" />
-        <path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10" />
-        <line x1="1" y1="1" x2="23" y2="23" />
-      </svg>
-    );
-  }
-  if (kind === "mic") {
-    return (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden
-      >
-        <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-        <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-        <line x1="12" y1="19" x2="12" y2="23" />
-        <line x1="8" y1="23" x2="16" y2="23" />
-      </svg>
-    );
-  }
-  if (kind === "micOff") {
-    return (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden
-      >
-        <line x1="1" y1="1" x2="23" y2="23" />
-        <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
-        <path d="M15 9.34V4a3 3 0 0 0-5.94-.6" />
-        <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2c0 .76-.12 1.5-.34 2.18" />
-        <line x1="12" y1="19" x2="12" y2="23" />
-        <line x1="8" y1="23" x2="16" y2="23" />
-      </svg>
-    );
-  }
-  if (kind === "ban") {
-    return (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden
-      >
-        <circle cx="12" cy="12" r="10" />
-        <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
-      </svg>
-    );
-  }
   return (
     <svg
       width={size}
@@ -280,9 +201,8 @@ function CallSvgIcon({
       strokeLinejoin="round"
       aria-hidden
     >
-      <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.33 1.85.56 2.81.68A2 2 0 0 1 22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07" />
-      <path d="M14.5 2.5 2 15" />
-      <path d="M6.09 6.09A19.79 19.79 0 0 0 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.35 1.9.68 2.81" />
+      <circle cx="12" cy="12" r="10" />
+      <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
     </svg>
   );
 }
@@ -1294,6 +1214,8 @@ export function ConversationScreen({
   viewProfile: () => void;
 }) {
   const { user } = useAuth();
+  const { startCall, isInCall } = useCall();
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [readByPartnerIds, setReadByPartnerIds] = useState<Set<string>>(
     () => new Set(),
@@ -1344,6 +1266,47 @@ export function ConversationScreen({
     null,
   );
 
+  const [previewAttachment, setPreviewAttachment] =
+    useState<ChatAttachmentMeta | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(
+    null,
+  );
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [headerMenu, setHeaderMenu] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ChatMessage | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [toast, setToast] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const isPartnerOnline = Boolean(
+    chat.partnerUserId && onlineUserIds.has(chat.partnerUserId),
+  );
+
+  const handleStartCall = (mode: CallMode) => {
+    if (!chat.partnerUserId) {
+      setError("Calls are only available in direct 1-on-1 chats.");
+      return;
+    }
+    setError(null);
+    void startCall({
+      mode,
+      conversationId: chat.conversationId,
+      targetUserId: chat.partnerUserId,
+      targetName: chat.partnerName,
+      targetAvatar: chat.partnerAvatar,
+    });
+  };
+
   useEffect(() => {
     try {
       localStorage.setItem(reactionsKey, JSON.stringify(reactionsByMsg));
@@ -1392,12 +1355,16 @@ export function ConversationScreen({
     };
   }, [chat.conversationId]);
 
-  const cancelMsgLongPress = () => {
+  const cancelMsgLongPress = useCallback(() => {
     if (msgPressTimerRef.current !== null) {
       window.clearTimeout(msgPressTimerRef.current);
       msgPressTimerRef.current = null;
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    return () => cancelMsgLongPress();
+  }, [cancelMsgLongPress]);
 
   const startMsgLongPress = (msg: ChatMessage) => {
     cancelMsgLongPress();
@@ -1512,386 +1479,6 @@ export function ConversationScreen({
     }
     setReportTarget(null);
     setToast("Message reported to moderators");
-  };
-  const [previewAttachment, setPreviewAttachment] =
-    useState<ChatAttachmentMeta | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [pendingFile, setPendingFile] = useState<File | null>(null);
-  const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(
-    null,
-  );
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [headerMenu, setHeaderMenu] = useState(false);
-  const [emojiOpen, setEmojiOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<ChatMessage | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [toast, setToast] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const scroller = useRef<HTMLDivElement>(null);
-  const composer = useRef<HTMLTextAreaElement>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  // Voice & Video call state
-  const [activeCall, setActiveCall] = useState<{
-    mode: CallMode;
-    status: "calling" | "connecting" | "connected";
-    muted: boolean;
-    cameraOff: boolean;
-    startedAt: number | null;
-    notice?: string;
-  } | null>(null);
-  const [incomingCall, setIncomingCall] = useState<{
-    mode: CallMode;
-    fromUserId: string;
-    fromName: string;
-  } | null>(null);
-  const [callSeconds, setCallSeconds] = useState(0);
-
-  const localVideoRef = useRef<HTMLVideoElement>(null);
-  const remoteVideoRef = useRef<HTMLVideoElement>(null);
-  const remoteAudioRef = useRef<HTMLAudioElement>(null);
-  const localStreamRef = useRef<MediaStream | null>(null);
-  const remoteStreamRef = useRef<MediaStream | null>(null);
-  const peerRef = useRef<RTCPeerConnection | null>(null);
-  const pendingOfferRef = useRef<{
-    mode: CallMode;
-    sdp: RTCSessionDescriptionInit;
-  } | null>(null);
-  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
-  const signalChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(
-    null,
-  );
-
-  const isPartnerOnline = Boolean(
-    chat.partnerUserId && onlineUserIds.has(chat.partnerUserId),
-  );
-
-  const attachStreamsToElements = useCallback(() => {
-    if (localVideoRef.current && localStreamRef.current) {
-      localVideoRef.current.srcObject = localStreamRef.current;
-    }
-    if (remoteVideoRef.current && remoteStreamRef.current) {
-      remoteVideoRef.current.srcObject = remoteStreamRef.current;
-    }
-    if (remoteAudioRef.current && remoteStreamRef.current) {
-      remoteAudioRef.current.srcObject = remoteStreamRef.current;
-    }
-  }, []);
-
-  useEffect(() => {
-    if (activeCall) {
-      attachStreamsToElements();
-    }
-  }, [activeCall, attachStreamsToElements]);
-
-  const cleanupCallMedia = useCallback(() => {
-    localStreamRef.current?.getTracks().forEach((track) => track.stop());
-    localStreamRef.current = null;
-    remoteStreamRef.current = null;
-    pendingOfferRef.current = null;
-    pendingIceRef.current = [];
-    if (peerRef.current) {
-      peerRef.current.close();
-      peerRef.current = null;
-    }
-    if (localVideoRef.current) localVideoRef.current.srcObject = null;
-    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
-    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
-  }, []);
-
-  const flushPendingIce = useCallback(async (pc: RTCPeerConnection) => {
-    const queued = pendingIceRef.current.splice(0);
-    for (const candidate of queued) {
-      try {
-        await pc.addIceCandidate(new RTCIceCandidate(candidate));
-      } catch {
-        // Ignore stale ICE candidates
-      }
-    }
-  }, []);
-
-  const createPeerConnection = useCallback(
-    (stream: MediaStream | null) => {
-      if (peerRef.current) {
-        peerRef.current.close();
-      }
-      const pc = new RTCPeerConnection({
-        iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
-      });
-      if (stream) {
-        stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-      }
-      pc.onicecandidate = (ev) => {
-        if (ev.candidate) {
-          void signalChannelRef.current?.send({
-            type: "broadcast",
-            event: "call-signal",
-            payload: {
-              from: user?.id,
-              kind: "ice",
-              candidate: ev.candidate.toJSON(),
-            },
-          });
-        }
-      };
-      pc.ontrack = (ev) => {
-        const [remoteStream] = ev.streams;
-        if (remoteStream) {
-          remoteStreamRef.current = remoteStream;
-          attachStreamsToElements();
-        }
-        setActiveCall((curr) =>
-          curr
-            ? {
-                ...curr,
-                status: "connected",
-                startedAt: curr.startedAt ?? Date.now(),
-                notice: undefined,
-              }
-            : curr,
-        );
-      };
-      peerRef.current = pc;
-      return pc;
-    },
-    [attachStreamsToElements, user?.id],
-  );
-
-  const acquireCallStream = useCallback(
-    async (mode: CallMode): Promise<MediaStream | null> => {
-      if (!navigator.mediaDevices?.getUserMedia) return null;
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: mode === "video" ? { facingMode: "user" } : false,
-        });
-        localStreamRef.current = stream;
-        window.setTimeout(attachStreamsToElements, 60);
-        return stream;
-      } catch {
-        return null;
-      }
-    },
-    [attachStreamsToElements],
-  );
-
-  useEffect(() => {
-    if (!user?.id) return;
-    const ch = supabase.channel(`call:${chat.conversationId}`, {
-      config: { broadcast: { self: false } },
-    });
-    signalChannelRef.current = ch;
-
-    ch.on("broadcast", { event: "call-signal" }, async ({ payload }) => {
-      const p = payload as Record<string, unknown> | null;
-      if (!p || p.from === user.id) return;
-
-      if (p.kind === "ring") {
-        setIncomingCall({
-          mode: p.mode === "video" ? "video" : "audio",
-          fromUserId: String(p.from ?? ""),
-          fromName: String(p.fromName || chat.partnerName),
-        });
-      } else if (p.kind === "offer" && p.sdp) {
-        const mode: CallMode = p.mode === "video" ? "video" : "audio";
-        const sdp = p.sdp as RTCSessionDescriptionInit;
-        // Queue offer until recipient explicitly taps Accept
-        pendingOfferRef.current = { mode, sdp };
-        setIncomingCall(
-          (curr) =>
-            curr ?? {
-              mode,
-              fromUserId: String(p.from ?? ""),
-              fromName: String(p.fromName || chat.partnerName),
-            },
-        );
-      } else if (p.kind === "answer" && p.sdp && peerRef.current) {
-        try {
-          await peerRef.current.setRemoteDescription(
-            new RTCSessionDescription(p.sdp as RTCSessionDescriptionInit),
-          );
-          await flushPendingIce(peerRef.current);
-          setActiveCall((curr) =>
-            curr
-              ? {
-                  ...curr,
-                  status: "connected",
-                  startedAt: curr.startedAt ?? Date.now(),
-                }
-              : curr,
-          );
-        } catch {
-          // Ignore duplicate answer signals
-        }
-      } else if (p.kind === "ice" && p.candidate) {
-        const candidate = p.candidate as RTCIceCandidateInit;
-        if (peerRef.current?.remoteDescription) {
-          try {
-            await peerRef.current.addIceCandidate(
-              new RTCIceCandidate(candidate),
-            );
-          } catch {
-            // Ignore stale ICE candidates
-          }
-        } else {
-          pendingIceRef.current.push(candidate);
-        }
-      } else if (p.kind === "hangup") {
-        cleanupCallMedia();
-        setActiveCall(null);
-        setIncomingCall(null);
-        setToast("Call ended");
-      }
-    }).subscribe();
-
-    return () => {
-      cleanupCallMedia();
-      signalChannelRef.current = null;
-      void supabase.removeChannel(ch);
-    };
-  }, [
-    chat.conversationId,
-    chat.partnerName,
-    cleanupCallMedia,
-    flushPendingIce,
-    user?.id,
-  ]);
-
-  useEffect(() => {
-    if (!activeCall?.startedAt) {
-      setCallSeconds(0);
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setCallSeconds(Math.floor((Date.now() - activeCall.startedAt!) / 1000));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [activeCall?.startedAt]);
-
-  const startCall = async (mode: CallMode) => {
-    cleanupCallMedia();
-    const stream = await acquireCallStream(mode);
-    setActiveCall({
-      mode,
-      status: "calling",
-      muted: false,
-      cameraOff: mode !== "video",
-      startedAt: null,
-      notice: stream
-        ? undefined
-        : "Microphone/camera permission unavailable on this device.",
-    });
-
-    const pc = createPeerConnection(stream);
-    const callerName = String(user?.user_metadata?.full_name ?? "MSGI Member");
-
-    void signalChannelRef.current?.send({
-      type: "broadcast",
-      event: "call-signal",
-      payload: {
-        from: user?.id,
-        fromName: callerName,
-        kind: "ring",
-        mode,
-      },
-    });
-
-    try {
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      void signalChannelRef.current?.send({
-        type: "broadcast",
-        event: "call-signal",
-        payload: {
-          from: user?.id,
-          fromName: callerName,
-          kind: "offer",
-          mode,
-          sdp: offer,
-        },
-      });
-    } catch {
-      // Keep calling UI open while waiting
-    }
-  };
-
-  const acceptIncomingCall = async () => {
-    if (!incomingCall) return;
-    const mode = incomingCall.mode;
-    const queuedOffer = pendingOfferRef.current;
-    setIncomingCall(null);
-
-    const stream = await acquireCallStream(mode);
-    const pc = createPeerConnection(stream);
-
-    setActiveCall({
-      mode,
-      status: queuedOffer ? "connecting" : "connected",
-      muted: false,
-      cameraOff: mode !== "video",
-      startedAt: Date.now(),
-      notice: stream
-        ? undefined
-        : "Microphone/camera permission unavailable on this device.",
-    });
-
-    if (queuedOffer?.sdp) {
-      try {
-        await pc.setRemoteDescription(
-          new RTCSessionDescription(queuedOffer.sdp),
-        );
-        await flushPendingIce(pc);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        void signalChannelRef.current?.send({
-          type: "broadcast",
-          event: "call-signal",
-          payload: { from: user?.id, kind: "answer", sdp: answer },
-        });
-        setActiveCall((curr) =>
-          curr ? { ...curr, status: "connected" } : curr,
-        );
-      } catch {
-        // Fallback keeps call active
-      }
-    }
-  };
-
-  const endCall = () => {
-    void signalChannelRef.current?.send({
-      type: "broadcast",
-      event: "call-signal",
-      payload: { from: user?.id, kind: "hangup" },
-    });
-    cleanupCallMedia();
-    setActiveCall(null);
-    setIncomingCall(null);
-  };
-
-  const toggleMute = () => {
-    setActiveCall((curr) => {
-      if (!curr) return curr;
-      const nextMuted = !curr.muted;
-      localStreamRef.current
-        ?.getAudioTracks()
-        .forEach((t) => (t.enabled = !nextMuted));
-      return { ...curr, muted: nextMuted };
-    });
-  };
-
-  const toggleCamera = () => {
-    setActiveCall((curr) => {
-      if (!curr) return curr;
-      const nextOff = !curr.cameraOff;
-      localStreamRef.current
-        ?.getVideoTracks()
-        .forEach((t) => (t.enabled = !nextOff));
-      return { ...curr, cameraOff: nextOff };
-    });
   };
 
   const clearPendingAttachment = useCallback(() => {
@@ -2183,7 +1770,8 @@ export function ConversationScreen({
             className="msg-icon-button"
             aria-label={`Voice call ${chat.partnerName}`}
             title="Voice call"
-            onClick={() => void startCall("audio")}
+            disabled={isInCall}
+            onClick={() => handleStartCall("audio")}
           >
             <CallSvgIcon kind="phone" />
           </button>
@@ -2192,7 +1780,8 @@ export function ConversationScreen({
             className="msg-icon-button"
             aria-label={`Video call ${chat.partnerName}`}
             title="Video call"
-            onClick={() => void startCall("video")}
+            disabled={isInCall}
+            onClick={() => handleStartCall("video")}
           >
             <CallSvgIcon kind="video" />
           </button>
@@ -2278,6 +1867,7 @@ export function ConversationScreen({
           />
         </div>
       )}
+
       {pinnedMessageId &&
         (() => {
           const pinnedMsg = messages.find((m) => m.id === pinnedMessageId);
@@ -2325,6 +1915,7 @@ export function ConversationScreen({
             </div>
           );
         })()}
+
       <div
         className="msg-chat-scroll"
         ref={scroller}
@@ -2548,7 +2139,6 @@ export function ConversationScreen({
       )}
 
       <div className="msg-composer">
-        {/* Discrete Photo/Gallery picker (images only) */}
         <input
           ref={imageInputRef}
           type="file"
@@ -2556,7 +2146,6 @@ export function ConversationScreen({
           style={{ display: "none" }}
           onChange={handleSelectImage}
         />
-        {/* Discrete Document picker (non-image files only) */}
         <input
           ref={fileInputRef}
           type="file"
@@ -2777,201 +2366,6 @@ export function ConversationScreen({
         </Dialog>
       )}
 
-      {incomingCall && !activeCall && (
-        <Dialog
-          title={`Incoming ${incomingCall.mode === "video" ? "video" : "voice"} call`}
-          onClose={endCall}
-        >
-          <div style={{ textAlign: "center", padding: "8px 0 14px" }}>
-            <LiveAvatar
-              name={incomingCall.fromName}
-              image={chat.partnerAvatar}
-            />
-            <h3 style={{ margin: "10px 0 4px" }}>{incomingCall.fromName}</h3>
-            <p className="msg-panel-note">is calling you on MSGI One…</p>
-          </div>
-          <div className="msg-dialog-actions">
-            <button type="button" className="msg-secondary" onClick={endCall}>
-              Decline
-            </button>
-            <button
-              type="button"
-              className="msg-primary"
-              onClick={() => void acceptIncomingCall()}
-              style={{ background: "#16a34a" }}
-            >
-              Accept
-            </button>
-          </div>
-        </Dialog>
-      )}
-
-      {activeCall && (
-        <div
-          className="msg-overlay"
-          style={{ background: "rgba(7, 22, 47, 0.94)", zIndex: 90 }}
-        >
-          <div
-            style={{
-              width: "100%",
-              maxWidth: "390px",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: "16px",
-              color: "#ffffff",
-              padding: "24px",
-              textAlign: "center",
-            }}
-          >
-            <span className="msg-overline" style={{ color: "#d8bc83" }}>
-              {activeCall.mode === "video" ? "VIDEO CALL" : "VOICE CALL"}
-            </span>
-
-            {activeCall.mode === "video" ? (
-              <div
-                style={{
-                  position: "relative",
-                  width: "100%",
-                  height: "340px",
-                  borderRadius: "20px",
-                  overflow: "hidden",
-                  background: "#0b1f45",
-                  border: "1px solid rgba(216,188,131,0.35)",
-                }}
-              >
-                <video
-                  ref={remoteVideoRef}
-                  autoPlay
-                  playsInline
-                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                />
-                <video
-                  ref={localVideoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  style={{
-                    position: "absolute",
-                    right: "12px",
-                    bottom: "12px",
-                    width: "96px",
-                    height: "136px",
-                    borderRadius: "12px",
-                    objectFit: "cover",
-                    border: "2px solid #d8bc83",
-                    background: "#07162f",
-                  }}
-                />
-              </div>
-            ) : (
-              <>
-                <audio ref={remoteAudioRef} autoPlay />
-                <LiveAvatar
-                  name={chat.partnerName}
-                  image={chat.partnerAvatar}
-                />
-              </>
-            )}
-
-            <div>
-              <h2 style={{ margin: "0 0 4px" }}>{chat.partnerName}</h2>
-              <small style={{ color: "#dcebfa" }}>
-                {activeCall.status === "connected"
-                  ? `${String(Math.floor(callSeconds / 60)).padStart(2, "0")}:${String(callSeconds % 60).padStart(2, "0")}`
-                  : activeCall.status === "connecting"
-                    ? "Connecting…"
-                    : isPartnerOnline
-                      ? "Ringing…"
-                      : "Calling (offline)…"}
-              </small>
-              {activeCall.notice && (
-                <p
-                  style={{
-                    margin: "8px 0 0",
-                    fontSize: "0.78rem",
-                    color: "#fde68a",
-                  }}
-                >
-                  {activeCall.notice}
-                </p>
-              )}
-            </div>
-
-            <div style={{ display: "flex", gap: "16px", marginTop: "8px" }}>
-              <button
-                type="button"
-                onClick={toggleMute}
-                aria-label={
-                  activeCall.muted ? "Unmute microphone" : "Mute microphone"
-                }
-                style={{
-                  width: "52px",
-                  height: "52px",
-                  borderRadius: "50%",
-                  border: "1px solid rgba(255,255,255,0.25)",
-                  background: activeCall.muted
-                    ? "#ffffff"
-                    : "rgba(255,255,255,0.14)",
-                  color: activeCall.muted ? "#0b1f45" : "#ffffff",
-                  display: "grid",
-                  placeItems: "center",
-                }}
-              >
-                <CallSvgIcon
-                  kind={activeCall.muted ? "micOff" : "mic"}
-                  size={20}
-                />
-              </button>
-
-              {activeCall.mode === "video" && (
-                <button
-                  type="button"
-                  onClick={toggleCamera}
-                  aria-label={
-                    activeCall.cameraOff ? "Turn camera on" : "Turn camera off"
-                  }
-                  style={{
-                    width: "52px",
-                    height: "52px",
-                    borderRadius: "50%",
-                    border: "1px solid rgba(255,255,255,0.25)",
-                    background: activeCall.cameraOff
-                      ? "#ffffff"
-                      : "rgba(255,255,255,0.14)",
-                    color: activeCall.cameraOff ? "#0b1f45" : "#ffffff",
-                    display: "grid",
-                    placeItems: "center",
-                  }}
-                >
-                  <CallSvgIcon
-                    kind={activeCall.cameraOff ? "videoOff" : "video"}
-                    size={20}
-                  />
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={endCall}
-                aria-label="End call"
-                style={{
-                  width: "52px",
-                  height: "52px",
-                  borderRadius: "50%",
-                  border: 0,
-                  background: "#dc2626",
-                  color: "#ffffff",
-                  display: "grid",
-                  placeItems: "center",
-                }}
-              >
-                <CallSvgIcon kind="phoneOff" size={20} />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       {menuMessage &&
         (() => {
           const isMine = menuMessage.sender_id === user?.id;
