@@ -307,3 +307,44 @@
 .feed-post__author > button {
   border-radius: 999px;
 }
+
+.feed-post__author:has(.feed-follow-btn) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.feed-post__author > button.feed-follow-btn {
+  width: auto !important;
+  height: auto !important;
+  min-width: max-content;
+  min-height: 32px;
+  padding: 6px 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.feed-post .feed-post__author:has(.feed-follow-btn),
+.feed-post--expanded .feed-post__author:has(.feed-follow-btn) {
+  grid-template-columns: auto minmax(0, 1fr) auto !important;
+  align-items: center;
+}
+
+.feed-post .feed-post__author > button.feed-follow-btn,
+.feed-post--expanded .feed-post__author > button.feed-follow-btn {
+  width: auto !important;
+  height: auto !important;
+  max-width: none !important;
+  min-width: max-content !important;
+  min-height: 32px !important;
+  padding: 6px 14px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  border-radius: 999px !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}

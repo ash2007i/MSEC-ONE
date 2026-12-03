@@ -88,6 +88,12 @@ export const notificationPresentation: Record<
     description: "accepted your connection request.",
     action: "View profile",
   },
+  "new-post": {
+    category: "Feed",
+    icon: "feed",
+    description: "posted a new post.",
+    action: "View post",
+  },
   "post-liked": {
     category: "Feed",
     icon: "heart",

@@ -16,6 +16,10 @@ import {
   type EventDraft,
   type FeedPreview,
 } from "./model";
+import {
+  EVENT_BANNER_ASPECT_OPTIONS,
+  ImageAdjusterModal,
+} from "../../ui/ImageAdjusterModal";
 
 function EventCoverBanner({
   file,
@@ -65,7 +69,8 @@ export function EventComposer({
   const [attempt, setAttempt] = useState(0);
   const [coverError, setCoverError] = useState("");
   const [coverBusy, setCoverBusy] = useState(false);
-  const coverInput = useRef<HTMLInputElement>(null);
+  const [pendingCoverFile, setPendingCoverFile] = useState<File | null>(null);
+  const [originalCoverFile, setOriginalCoverFile] = useState<File | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const coverRequest = useRef(0);
   const mounted = useRef(true);
@@ -108,17 +113,17 @@ export function EventComposer({
   const errors = eventErrors(draft);
   const show = (key: keyof EventDraft) => (attempt ? errors[key] : undefined);
   const set = <K extends keyof EventDraft>(key: K, value: EventDraft[K]) =>
-    setDraft({ ...draft, [key]: value });
+    setDraft({ ...latestDraft.current, [key]: value });
 
   async function addCover(file: File) {
     const request = ++coverRequest.current;
     if (
-      !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
+      !file.type.startsWith("image/") ||
       !file.size ||
-      file.size > 5 * 1024 * 1024
+      file.size > 10 * 1024 * 1024
     ) {
       setCoverBusy(false);
-      setCoverError("Choose a JPG, PNG or WebP image no larger than 5 MB.");
+      setCoverError("Choose an image file no larger than 10 MB.");
       return;
     }
     setCoverBusy(true);
@@ -132,9 +137,12 @@ export function EventComposer({
         image.src = url;
       });
       if (!mounted.current || request !== coverRequest.current) return;
-      if (width < 480)
+      if (width < 480) {
         setCoverError("Choose an image at least 480 pixels wide.");
-      else setDraft({ ...latestDraft.current, cover: file });
+      } else {
+        setOriginalCoverFile(file);
+        setPendingCoverFile(file);
+      }
     } catch {
       if (mounted.current && request === coverRequest.current)
         setCoverError(
@@ -214,10 +222,11 @@ export function EventComposer({
                 scheduledAt: "",
                 event: { ...draft },
               });
+              setOriginalCoverFile(null);
               setDraft(emptyEvent());
             }}
           >
-            Publish Event
+            Confirm &amp; Publish Event
           </Button>
           <Button
             variant="ghost"
@@ -259,24 +268,41 @@ export function EventComposer({
                   justifyContent: "space-between",
                   alignItems: "center",
                   gap: "8px",
+                  flexWrap: "wrap",
                 }}
               >
                 <small style={{ color: "var(--muted)", fontSize: "12px" }}>
-                  Header banner ready · {draft.cover.name}
+                  Header banner ready
                 </small>
-                <div style={{ display: "flex", gap: "6px" }}>
+                <div
+                  style={{ display: "flex", gap: "6px", alignItems: "center" }}
+                >
                   <Button
                     variant="ghost"
                     className="set-button--compact"
-                    onClick={() => coverInput.current?.click()}
+                    onClick={() =>
+                      setPendingCoverFile(originalCoverFile ?? draft.cover)
+                    }
+                  >
+                    Adjust
+                  </Button>
+                  <label
+                    htmlFor="fc-event-cover-input"
+                    style={{
+                      padding: "6px 10px",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
                   >
                     Change
-                  </Button>
+                  </label>
                   <Button
                     variant="ghost"
                     className="set-button--compact"
                     onClick={() => {
                       set("cover", null);
+                      setOriginalCoverFile(null);
                       setCoverError("");
                     }}
                   >
@@ -286,24 +312,33 @@ export function EventComposer({
               </div>
             </div>
           ) : (
-            <Button
-              variant="ghost"
+            <label
+              htmlFor="fc-event-cover-input"
               className="fc-cover-upload"
-              busy={coverBusy}
-              aria-label={coverBusy ? "Checking cover image" : undefined}
-              onClick={() => coverInput.current?.click()}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "6px",
+                width: "100%",
+                padding: "24px 16px",
+                cursor: coverBusy ? "wait" : "pointer",
+                textAlign: "center",
+              }}
             >
               <Icon name="image" size={27} />
-              <b>Upload event header image</b>
-              <small>Minimum width 480 pixels, 16:9 recommended</small>
-            </Button>
+              <b>
+                {coverBusy ? "Reading image…" : "Upload event header image"}
+              </b>
+              <small>Minimum width 480 pixels · Adjust &amp; zoom next</small>
+            </label>
           )}
           <input
-            ref={coverInput}
+            id="fc-event-cover-input"
             type="file"
-            tabIndex={-1}
-            className="set-visually-hidden"
-            accept="image/jpeg,image/png,image/webp"
+            style={{ display: "none" }}
+            accept="image/*"
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (file) void addCover(file);
@@ -429,6 +464,21 @@ export function EventComposer({
           />
         </div>
       </form>
+
+      {pendingCoverFile && (
+        <ImageAdjusterModal
+          file={pendingCoverFile}
+          title="Adjust Event Header"
+          subtitle="Align & zoom your 16:9 event banner"
+          aspectOptions={EVENT_BANNER_ASPECT_OPTIONS}
+          outputMaxWidth={1280}
+          onCancel={() => setPendingCoverFile(null)}
+          onConfirm={(adjusted) => {
+            set("cover", adjusted);
+            setPendingCoverFile(null);
+          }}
+        />
+      )}
     </main>
   );
 }

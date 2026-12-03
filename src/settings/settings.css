@@ -1120,17 +1120,41 @@ button.set-account-card:focus-visible {
 .set-sheet .set-message {
   margin: 12px 0 0;
 }
-.set-footer {
+.set-screen.set-screen--footer {
+  padding-bottom: 0 !important;
+}
+
+.set-screen--footer .set-content {
+  padding-bottom: 96px;
+}
+
+/* Hide Save changes completely until the user makes a change */
+.set-screen--footer:has(.set-footer .set-button--primary:disabled:not([aria-busy="true"])):not(:has(.set-footer .set-message)) .set-content {
+  padding-bottom: 32px;
+}
+
+.set-footer:has(.set-button--primary:disabled:not([aria-busy="true"])):not(:has(.set-message)) {
+  display: none !important;
+}
+
+.set-footer,
+[data-theme="dark"] .set-footer {
   position: sticky;
-  z-index: 5;
-  bottom: 0;
+  z-index: 10;
+  bottom: 0 !important;
   display: grid;
   gap: 8px;
-  padding: 12px var(--gutter) calc(12px + env(safe-area-inset-bottom, 0px));
-  border-top: 1px solid var(--glass-stroke);
-  background: rgb(250 248 242 / 90%);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
+  padding: 12px var(--gutter) 16px;
+  border-top: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  pointer-events: none;
+}
+
+.set-footer > * {
+  pointer-events: auto;
 }
 .set-footer .set-message {
   margin: 0;

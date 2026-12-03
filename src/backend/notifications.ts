@@ -42,6 +42,44 @@ export interface NotificationPreferences {
   events: boolean;
 }
 
+type RawNotificationRow = {
+  id: string;
+  user_id: string;
+  actor_id?: string | null;
+  type?: string | null;
+  notification_type?: string | null;
+  title?: string | null;
+  body?: string | null;
+  message?: string | null;
+  target_type?: string | null;
+  target_id?: string | null;
+  is_read?: boolean | null;
+  read_at?: string | null;
+  push_sent?: boolean | null;
+  created_at: string;
+};
+
+function mapRawNotificationRow(
+  raw: RawNotificationRow,
+  actor: NotificationActor | null = null,
+): AppNotification {
+  return {
+    id: raw.id,
+    userId: raw.user_id,
+    actorId: raw.actor_id ?? null,
+    type: (raw.type || raw.notification_type || '').trim(),
+    title: raw.title ?? '',
+    body: raw.body ?? raw.message ?? '',
+    targetType: raw.target_type ?? null,
+    targetId: raw.target_id ?? null,
+    isRead: Boolean(raw.is_read),
+    readAt: raw.read_at ?? null,
+    pushSent: Boolean(raw.push_sent),
+    createdAt: raw.created_at,
+    actor,
+  };
+}
+
 /**
  * Fetches notification history for the current authenticated user,
  * optionally joining actor profile metadata.
@@ -69,26 +107,15 @@ export async function getNotifications(options?: {
   const { data: rawRows, error } = await query;
   if (error) throw error;
 
-  const rows = (rawRows ?? []) as Array<{
-    id: string;
-    user_id: string;
-    actor_id: string | null;
-    type: string;
-    title: string;
-    body: string;
-    target_type: string | null;
-    target_id: string | null;
-    is_read: boolean;
-    read_at: string | null;
-    push_sent: boolean;
-    created_at: string;
-  }>;
-
+  const rows = (rawRows ?? []) as RawNotificationRow[];
   if (rows.length === 0) return [];
 
-  // Collect unique actor IDs to fetch profile info
   const actorIds = Array.from(
-    new Set(rows.map((r) => r.actor_id).filter((id): id is string => Boolean(id)))
+    new Set(
+      rows
+        .map((r) => r.actor_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ),
   );
 
   let actorMap = new Map<string, NotificationActor>();
@@ -101,36 +128,36 @@ export async function getNotifications(options?: {
 
     if (!actorErr && actors) {
       actorMap = new Map(
-        actors.map((a: any) => [
-          a.user_id,
-          {
-            userId: a.user_id,
-            fullName: a.full_name,
-            avatarUrl: a.avatar_url ?? null,
-            headline: a.headline ?? null,
-            company: a.company ?? null,
-            isVerified: Boolean(a.is_verified),
-          },
-        ])
+        actors.map(
+          (a: {
+            user_id: string;
+            full_name: string | null;
+            avatar_url?: string | null;
+            headline?: string | null;
+            company?: string | null;
+            is_verified?: boolean | null;
+          }) => [
+            a.user_id,
+            {
+              userId: a.user_id,
+              fullName: a.full_name?.trim() || 'MSGI Member',
+              avatarUrl: a.avatar_url ?? null,
+              headline: a.headline ?? null,
+              company: a.company ?? null,
+              isVerified: Boolean(a.is_verified),
+            },
+          ],
+        ),
       );
     }
   }
 
-  return rows.map((r) => ({
-    id: r.id,
-    userId: r.user_id,
-    actorId: r.actor_id,
-    type: r.type,
-    title: r.title,
-    body: r.body,
-    targetType: r.target_type,
-    targetId: r.target_id,
-    isRead: r.is_read,
-    readAt: r.read_at,
-    pushSent: r.push_sent,
-    createdAt: r.created_at,
-    actor: r.actor_id ? actorMap.get(r.actor_id) ?? null : null,
-  }));
+  return rows.map((r) =>
+    mapRawNotificationRow(
+      r,
+      r.actor_id ? (actorMap.get(r.actor_id) ?? null) : null,
+    ),
+  );
 }
 
 /**
@@ -152,7 +179,9 @@ export async function getUnreadNotificationCount(): Promise<number> {
 /**
  * Marks a specific notification as read.
  */
-export async function markNotificationRead(notificationId: string): Promise<void> {
+export async function markNotificationRead(
+  notificationId: string,
+): Promise<void> {
   const user = await requireAuthenticatedUser();
 
   const { error } = await supabase
@@ -188,7 +217,9 @@ export async function markAllNotificationsRead(): Promise<void> {
 /**
  * Deletes a notification from the user's notification list.
  */
-export async function deleteNotification(notificationId: string): Promise<void> {
+export async function deleteNotification(
+  notificationId: string,
+): Promise<void> {
   const user = await requireAuthenticatedUser();
 
   const { error } = await supabase
@@ -208,12 +239,12 @@ export interface NotificationSubscriptionCallbacks {
 
 /**
  * Realtime subscription to the user's notification channel.
- * Triggers callbacks on incoming notifications or status updates for live bell icon updates.
+ * Triggers callbacks on incoming notifications, status updates, or deletions for live bell icon updates.
  * Returns a teardown function.
  */
 export function subscribeToNotifications(
   userId: string,
-  callbacks: NotificationSubscriptionCallbacks
+  callbacks: NotificationSubscriptionCallbacks,
 ): () => void {
   const channel = supabase
     .channel(`notifications-user-${userId}`)
@@ -226,26 +257,13 @@ export function subscribeToNotifications(
         filter: `user_id=eq.${userId}`,
       },
       (payload) => {
-        const raw = payload.new as any;
-        const item: AppNotification = {
-          id: raw.id,
-          userId: raw.user_id,
-          actorId: raw.actor_id,
-          type: raw.type,
-          title: raw.title,
-          body: raw.body,
-          targetType: raw.target_type,
-          targetId: raw.target_id,
-          isRead: raw.is_read,
-          readAt: raw.read_at,
-          pushSent: raw.push_sent,
-          createdAt: raw.created_at,
-          actor: null,
-        };
-
+        const item = mapRawNotificationRow(
+          payload.new as RawNotificationRow,
+          null,
+        );
         if (callbacks.onInsert) callbacks.onInsert(item);
         if (callbacks.onChange) callbacks.onChange();
-      }
+      },
     )
     .on(
       'postgres_changes',
@@ -256,26 +274,25 @@ export function subscribeToNotifications(
         filter: `user_id=eq.${userId}`,
       },
       (payload) => {
-        const raw = payload.new as any;
-        const item: AppNotification = {
-          id: raw.id,
-          userId: raw.user_id,
-          actorId: raw.actor_id,
-          type: raw.type,
-          title: raw.title,
-          body: raw.body,
-          targetType: raw.target_type,
-          targetId: raw.target_id,
-          isRead: raw.is_read,
-          readAt: raw.read_at,
-          pushSent: raw.push_sent,
-          createdAt: raw.created_at,
-          actor: null,
-        };
-
+        const item = mapRawNotificationRow(
+          payload.new as RawNotificationRow,
+          null,
+        );
         if (callbacks.onUpdate) callbacks.onUpdate(item);
         if (callbacks.onChange) callbacks.onChange();
-      }
+      },
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'DELETE',
+        schema: 'public',
+        table: 'notifications',
+        filter: `user_id=eq.${userId}`,
+      },
+      () => {
+        if (callbacks.onChange) callbacks.onChange();
+      },
     )
     .subscribe();
 

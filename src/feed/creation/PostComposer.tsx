@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Avatar, Icon, type AvatarPerson } from "../../ui/chrome";
 import { Button, InlineMessage, TextField } from "../../settings/ui";
-import { ActionIcon, CreationSheet, LocalMedia } from "./ui";
+import { ActionIcon, CreationHeader, CreationSheet, LocalMedia } from "./ui";
 import {
   attachmentError,
   emptyPost,
@@ -9,6 +9,10 @@ import {
   type FeedPreview,
   type PostDraft,
 } from "./model";
+import {
+  ImageAdjusterModal,
+  POST_ASPECT_OPTIONS,
+} from "../../ui/ImageAdjusterModal";
 
 type Sheet =
   | "settings"
@@ -24,6 +28,34 @@ type Sheet =
   | null;
 const audiences = ["Anyone", "MSGI alumni", "Connections", "Only me"];
 const permissions = ["Anyone", "Connections", "No one"];
+
+const sheetPickerStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "12px",
+  width: "100%",
+  padding: "13px 10px",
+  borderRadius: "12px",
+  cursor: "pointer",
+  fontSize: "0.95rem",
+  fontWeight: 600,
+  color: "inherit",
+} as const;
+
+const footerPickerStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "6px",
+  padding: "8px 12px",
+  borderRadius: "999px",
+  border: "1px solid rgba(197, 164, 109, 0.35)",
+  background: "rgba(255, 255, 255, 0.08)",
+  color: "inherit",
+  fontSize: "0.8rem",
+  fontWeight: 600,
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+} as const;
 
 export function PostComposer({
   profile,
@@ -45,16 +77,22 @@ export function PostComposer({
   const [sheet, setSheet] = useState<Sheet>(
     initialAttachments ? "attachments" : null,
   );
+  const [review, setReview] = useState(false);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [schedule, setSchedule] = useState(draft.scheduledAt);
-  const input = useRef<HTMLInputElement>(null);
-  const [accept, setAccept] = useState(
-    "image/jpeg,image/png,image/webp,video/mp4,video/webm,application/pdf",
+  const [cropQueue, setCropQueue] = useState<File[]>([]);
+  const [cropTotal, setCropTotal] = useState(0);
+  const [editingImageIndex, setEditingImageIndex] = useState<number | null>(
+    null,
   );
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
+
   const set = <K extends keyof PostDraft>(key: K, value: PostDraft[K]) =>
-    setDraft({ ...draft, [key]: value });
+    setDraft({ ...latestDraft.current, [key]: value });
   const invalid = postError(draft);
+
   const requestClose = () => {
     if (
       draft.text ||
@@ -65,27 +103,66 @@ export function PostComposer({
       setSheet("close");
     else onClose();
   };
-  function chooseFile(types: string) {
-    setAccept(types);
-    if (input.current) {
-      input.current.accept = types;
-      input.current.click();
-    }
-  }
+
   function addFiles(files: File[]) {
+    if (!files.length) return;
     const problem = files.map(attachmentError).find(Boolean);
     if (problem) {
       setError(problem);
+      setSheet(null);
       return;
     }
-    if (draft.files.length + files.length > 5) {
-      setError("Add up to five attachments per preview.");
+    if (latestDraft.current.files.length + files.length > 5) {
+      setError("Add up to five attachments per post.");
+      setSheet(null);
       return;
     }
-    set("files", [...draft.files, ...files]);
+
+    const images: File[] = [];
+    const others: File[] = [];
+    for (const file of files) {
+      if (file.type.startsWith("image/")) images.push(file);
+      else others.push(file);
+    }
+
+    if (others.length > 0) {
+      set("files", [...latestDraft.current.files, ...others]);
+    }
+    if (images.length > 0) {
+      setCropQueue(images);
+      setCropTotal(images.length);
+    }
     setError("");
     setSheet(null);
   }
+
+  const activeAdjustFile =
+    editingImageIndex !== null
+      ? (draft.files[editingImageIndex] ?? null)
+      : (cropQueue[0] ?? null);
+
+  const handleConfirmAdjustedPhoto = (adjustedFile: File) => {
+    if (editingImageIndex !== null) {
+      const nextFiles = latestDraft.current.files.map((item, idx) =>
+        idx === editingImageIndex ? adjustedFile : item,
+      );
+      set("files", nextFiles);
+      setEditingImageIndex(null);
+      return;
+    }
+
+    set("files", [...latestDraft.current.files, adjustedFile]);
+    setCropQueue((prev) => prev.slice(1));
+  };
+
+  const handleCancelAdjustPhoto = () => {
+    if (editingImageIndex !== null) {
+      setEditingImageIndex(null);
+      return;
+    }
+    setCropQueue((prev) => prev.slice(1));
+  };
+
   const row = (
     icon: "globe" | "users" | "user" | "clock",
     title: string,
@@ -107,6 +184,86 @@ export function PostComposer({
       <Icon name="chevron" size={16} />
     </Button>
   );
+
+  if (review) {
+    return (
+      <main className="screen fc-screen">
+        <CreationHeader title="Review post" onBack={() => setReview(false)} />
+        <div
+          className="fc-event-review"
+          style={{ display: "flex", flexDirection: "column", gap: "14px" }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <Avatar person={profile} size="md" />
+            <div>
+              <strong style={{ display: "block" }}>{profile.name}</strong>
+              <small style={{ opacity: 0.78 }}>
+                {draft.audience} · Comments: {draft.comments}
+              </small>
+            </div>
+          </div>
+
+          {draft.text.trim() && (
+            <p
+              className="fc-review-description"
+              style={{ whiteSpace: "pre-wrap", margin: 0 }}
+            >
+              {draft.text.trim()}
+            </p>
+          )}
+
+          {draft.files.length > 0 && (
+            <div className="fc-attachments">
+              {draft.files.map((file, index) => (
+                <div
+                  className="fc-attachment"
+                  key={`review-${file.name}-${index}`}
+                >
+                  <LocalMedia file={file} />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {draft.collaborators.length > 0 && (
+            <small style={{ opacity: 0.8 }}>
+              With: {draft.collaborators.join(", ")}
+            </small>
+          )}
+
+          {draft.scheduledAt && (
+            <small style={{ opacity: 0.8 }}>
+              Scheduled: {new Date(draft.scheduledAt).toLocaleString()}
+            </small>
+          )}
+
+          <Button
+            className="set-button--block"
+            onClick={() => {
+              const problem = postError(draft);
+              if (problem) {
+                setError(problem);
+                setReview(false);
+                return;
+              }
+              onPreview({ ...draft, kind: "post", id: crypto.randomUUID() });
+              setDraft(emptyPost());
+            }}
+          >
+            Confirm &amp; Post
+          </Button>
+          <Button
+            variant="ghost"
+            className="set-button--block"
+            onClick={() => setReview(false)}
+          >
+            Edit Post
+          </Button>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className="screen fc-screen fc-post-screen">
       <header className="fc-post-header">
@@ -154,17 +311,15 @@ export function PostComposer({
               setError(problem);
               return;
             }
-            onPreview({ ...draft, kind: "post", id: crypto.randomUUID() });
-            setDraft(emptyPost());
+            setReview(true);
           }}
         >
-          Post
+          Next
         </Button>
       </header>
       <h1 className="set-visually-hidden">Create a Post</h1>
       <div className="fc-composition">
         <textarea
-          autoFocus
           aria-label="Post content"
           placeholder="Share your thoughts ..."
           value={draft.text}
@@ -175,6 +330,31 @@ export function PostComposer({
             {draft.files.map((file, index) => (
               <div className="fc-attachment" key={`${file.name}-${index}`}>
                 <LocalMedia file={file} />
+                {file.type.startsWith("image/") && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingImageIndex(index)}
+                    style={{
+                      position: "absolute",
+                      left: "8px",
+                      bottom: "8px",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "4px",
+                      padding: "5px 10px",
+                      borderRadius: "999px",
+                      border: "1px solid rgba(216, 188, 131, 0.7)",
+                      background: "rgba(7, 22, 47, 0.85)",
+                      color: "#ffffff",
+                      fontSize: "0.74rem",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Icon name="edit" size={12} />
+                    Adjust
+                  </button>
+                )}
                 <ActionIcon
                   name="close"
                   label={`Remove ${file.name}`}
@@ -193,7 +373,7 @@ export function PostComposer({
       {draft.scheduledAt && (
         <div className="fc-schedule-summary">
           <Icon name="clock" size={15} />
-          Preview date: {new Date(draft.scheduledAt).toLocaleString()}
+          Scheduled: {new Date(draft.scheduledAt).toLocaleString()}
         </div>
       )}
       {draft.partnership && (
@@ -202,6 +382,85 @@ export function PostComposer({
         </p>
       )}
       {error && <InlineMessage tone="error">{error}</InlineMessage>}
+
+      <footer className="fc-post-footer">
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            flexWrap: "wrap",
+          }}
+        >
+          <label htmlFor="fc-pick-image" style={footerPickerStyle}>
+            <Icon name="image" size={16} />
+            Photo
+          </label>
+          <label htmlFor="fc-pick-video" style={footerPickerStyle}>
+            <Icon name="video" size={16} />
+            Video
+          </label>
+          <label htmlFor="fc-pick-pdf" style={footerPickerStyle}>
+            <Icon name="file" size={16} />
+            PDF
+          </label>
+          <ActionIcon
+            name="plus"
+            label="More attachments"
+            onClick={() => setSheet("attachments")}
+          />
+        </div>
+      </footer>
+
+      {/* Three dedicated native inputs so Android WebView always opens the right picker */}
+      <input
+        id="fc-pick-image"
+        type="file"
+        multiple
+        accept="image/*"
+        style={{ display: "none" }}
+        onChange={(event) => {
+          addFiles(Array.from(event.target.files ?? []));
+          event.target.value = "";
+        }}
+      />
+      <input
+        id="fc-pick-video"
+        type="file"
+        accept="video/*"
+        style={{ display: "none" }}
+        onChange={(event) => {
+          addFiles(Array.from(event.target.files ?? []));
+          event.target.value = "";
+        }}
+      />
+      <input
+        id="fc-pick-pdf"
+        type="file"
+        accept=".pdf,application/pdf"
+        style={{ display: "none" }}
+        onChange={(event) => {
+          addFiles(Array.from(event.target.files ?? []));
+          event.target.value = "";
+        }}
+      />
+
+      {activeAdjustFile && (
+        <ImageAdjusterModal
+          file={activeAdjustFile}
+          title="Adjust Photo"
+          subtitle={
+            editingImageIndex !== null
+              ? "Re-align or zoom before posting"
+              : cropTotal > 1
+                ? `Photo ${cropTotal - cropQueue.length + 1} of ${cropTotal}`
+                : "Zoom & align before adding to post"
+          }
+          aspectOptions={POST_ASPECT_OPTIONS}
+          onCancel={handleCancelAdjustPhoto}
+          onConfirm={handleConfirmAdjustedPhoto}
+        />
+      )}
 
       {sheet === "settings" && (
         <CreationSheet title="Post settings" onClose={() => setSheet(null)}>
@@ -311,7 +570,7 @@ export function PostComposer({
             onChange={(event) => setQuery(event.target.value)}
           />
           <p className="fc-note">
-            Selections are part of this draft; no invitations are sent.
+            Tag alumni collaborating with you on this post.
           </p>
           {members
             .filter((member) =>
@@ -363,8 +622,7 @@ export function PostComposer({
           />
           <p className="fc-note">
             Your device timezone:{" "}
-            {Intl.DateTimeFormat().resolvedOptions().timeZone}. This creates a
-            scheduled preview, not an automatic publication.
+            {Intl.DateTimeFormat().resolvedOptions().timeZone}.
           </p>
           {schedule &&
             (!Number.isFinite(new Date(schedule).getTime()) ||
@@ -402,33 +660,19 @@ export function PostComposer({
       )}
       {sheet === "attachments" && (
         <CreationSheet title="Add to your post" onClose={() => setSheet(null)}>
-          <Button
-            variant="ghost"
-            className="fc-setting-row"
-            onClick={() => chooseFile("image/jpeg,image/png,image/webp")}
-          >
-            <Icon name="image" />
-            Add images
-          </Button>
-          <Button
-            variant="ghost"
-            className="fc-setting-row"
-            onClick={() => chooseFile("video/mp4,video/webm")}
-          >
-            <Icon name="video" />
-            Add a video
-          </Button>
-          <Button
-            variant="ghost"
-            className="fc-setting-row"
-            onClick={() => chooseFile("application/pdf")}
-          >
-            <Icon name="file" />
-            Add a PDF
-          </Button>
-          <p className="fc-note">
-            Up to 5 files, 25 MB each. Files stay on this device.
-          </p>
+          <label htmlFor="fc-pick-image" style={sheetPickerStyle}>
+            <Icon name="image" size={20} />
+            <span>Add images</span>
+          </label>
+          <label htmlFor="fc-pick-video" style={sheetPickerStyle}>
+            <Icon name="video" size={20} />
+            <span>Add a video</span>
+          </label>
+          <label htmlFor="fc-pick-pdf" style={sheetPickerStyle}>
+            <Icon name="file" size={20} />
+            <span>Add a PDF</span>
+          </label>
+          <p className="fc-note">Up to 5 files, 25 MB each.</p>
         </CreationSheet>
       )}
       {sheet === "improve" && (
@@ -436,10 +680,6 @@ export function PostComposer({
           <p className="fc-note">
             Start with your main idea, add useful context and finish with a
             clear question or invitation.
-          </p>
-          <p className="fc-note">
-            This local tool tidies spacing only; it does not generate text or
-            contact an AI service.
           </p>
           <Button
             className="set-button--block"
@@ -466,8 +706,7 @@ export function PostComposer({
         >
           <p className="fc-note">
             Enable this disclosure when your post includes a paid or sponsored
-            partnership. The setting is included in your preview; it does not
-            contact or notify a brand.
+            partnership.
           </p>
         </CreationSheet>
       )}
@@ -483,8 +722,7 @@ export function PostComposer({
       {sheet === "close" && (
         <CreationSheet title="Leave this post?" onClose={() => setSheet(null)}>
           <p className="fc-note">
-            Your draft can stay here while you explore other creation options.
-            Leaving Feed or reloading clears local drafts.
+            Your draft stays here until you publish or discard it.
           </p>
           <Button className="set-button--block" onClick={() => setSheet(null)}>
             Keep editing

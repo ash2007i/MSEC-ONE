@@ -1,13 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FeedCreation } from "./creation/FeedCreation";
 import {
-  emptyEvent,
-  emptyPost,
-  zonedInstant,
-  type CreationKind,
-  type FeedPreview,
-} from "./creation/model";
-import {
   Avatar,
   Icon,
   MainHeader,
@@ -35,6 +28,18 @@ import { requireAuthenticatedUser, supabase } from "../backend/supabase";
 import type { CommunitySettings } from "../settings/model";
 import { buildFollowingFeed, rankForYouPosts } from "./feedAlgorithm";
 import "./feed.css";
+import { OpportunityComposer } from "./creation/OpportunityComposer";
+import {
+  emptyEvent,
+  emptyOpportunity,
+  emptyPost,
+  localTimezone,
+  zonedInstant,
+  type CreationKind,
+  type FeedPreview,
+  type OpportunityDraft,
+} from "./creation/model";
+import { createOpportunity } from "../backend/opportunities";
 
 type FeedFilter = "For You" | "Following";
 
@@ -44,7 +49,7 @@ const creationActions: { key: CreationKind; label: string; icon: IconName }[] =
   [
     { key: "post", label: "Create a Post", icon: "image" },
     { key: "event", label: "Create an Event", icon: "calendar" },
-    { key: "opportunity", label: "Find an Opportunity", icon: "briefcase" },
+    { key: "opportunity", label: "Create an Opportunity", icon: "briefcase" },
     { key: "article", label: "Write an Article", icon: "file" },
   ];
 
@@ -505,6 +510,7 @@ function LiveFeedPostCard({
         ) : (
           <button
             type="button"
+            className="feed-follow-btn"
             disabled={followBusy}
             aria-pressed={isFollowing}
             onClick={(e) => {
@@ -513,10 +519,18 @@ function LiveFeedPostCard({
             }}
             style={{
               marginLeft: "auto",
-              padding: "5px 12px",
+              width: "auto",
+              height: "auto",
+              minWidth: "max-content",
+              minHeight: "32px",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "6px 14px",
               borderRadius: "999px",
               fontSize: "0.76rem",
               fontWeight: 700,
+              lineHeight: 1.1,
               cursor: followBusy ? "wait" : "pointer",
               opacity: followBusy ? 0.65 : 1,
               border: isFollowing
@@ -914,15 +928,27 @@ function PostDetailView({
             {!isOwner && (
               <button
                 type="button"
+                className="feed-follow-btn"
                 disabled={followBusy}
                 aria-pressed={isFollowing}
-                onClick={() => void onToggleFollow(post.author_id)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onToggleFollow(post.author_id);
+                }}
                 style={{
                   marginLeft: "auto",
-                  padding: "5px 12px",
+                  width: "auto",
+                  height: "auto",
+                  minWidth: "max-content",
+                  minHeight: "32px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  padding: "6px 14px",
                   borderRadius: "999px",
                   fontSize: "0.76rem",
                   fontWeight: 700,
+                  lineHeight: 1.1,
                   cursor: followBusy ? "wait" : "pointer",
                   opacity: followBusy ? 0.65 : 1,
                   border: isFollowing
@@ -1117,6 +1143,7 @@ export function CommunityFeed({
   focusPostId,
   onCreationChange,
   onEventPublished,
+  onOpportunityPublished,
   communityPreferences,
   onOpenCommunityPreferences,
 }: {
@@ -1125,6 +1152,7 @@ export function CommunityFeed({
   focusPostId?: string | null;
   onCreationChange?: (open: boolean) => void;
   onEventPublished?: () => void;
+  onOpportunityPublished?: () => void;
   communityPreferences?: CommunitySettings;
   onOpenCommunityPreferences?: () => void;
 }) {
@@ -1148,6 +1176,8 @@ export function CommunityFeed({
   const [openPostId, setOpenPostId] = useState<string | null>(null);
   const [postDraft, setPostDraft] = useState(emptyPost);
   const [eventDraft, setEventDraft] = useState(emptyEvent);
+  const [opportunityDraft, setOpportunityDraft] = useState(emptyOpportunity);
+  const [companyOptions, setCompanyOptions] = useState<string[]>([]);
   const [initialAttachments, setInitialAttachments] = useState(false);
   const creationMenu = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
@@ -1158,7 +1188,6 @@ export function CommunityFeed({
     try {
       const list = await getFeedPosts({ limit: 50 });
       setPosts(list.filter((p) => p.category !== "Events"));
-      setPosts(list);
     } catch (err) {
       setError(
         err instanceof Error
@@ -1183,6 +1212,15 @@ export function CommunityFeed({
             role: r.job_title || r.role || "Alumni",
             image: r.avatar_url || "",
           })),
+        );
+        setCompanyOptions(
+          Array.from(
+            new Set(
+              rows
+                .map((r) => r.company?.trim() || "")
+                .filter((c) => c.length > 0 && c !== "MSGI Network"),
+            ),
+          ),
         );
       })
       .catch(() => {});
@@ -1320,6 +1358,91 @@ export function CommunityFeed({
     }
   };
 
+  const handlePublishOpportunity = async (draft: OpportunityDraft) => {
+    setPublishing(true);
+    setUploadStatus("Preparing opportunity…");
+    setError(null);
+    setFeedNotice(null);
+
+    try {
+      let coverImageUrl: string | null = null;
+      if (draft.cover) {
+        setUploadStatus("Uploading header image…");
+        const userAuth = await requireAuthenticatedUser();
+        const blob = await toCompressedImageBlob(draft.cover);
+        const filePath = `${userAuth.id}/opp-${Date.now()}.jpg`;
+        const { error: uploadErr } = await supabase.storage
+          .from("post-media")
+          .upload(filePath, blob, {
+            upsert: false,
+            contentType: blob.type || "image/jpeg",
+          });
+        if (uploadErr) {
+          throw new Error(`Header upload failed: ${uploadErr.message}`);
+        }
+        const { data: urlData } = supabase.storage
+          .from("post-media")
+          .getPublicUrl(filePath);
+        coverImageUrl = urlData.publicUrl || null;
+      }
+
+      setUploadStatus("Publishing opportunity…");
+      const companyName =
+        draft.company === "__other__"
+          ? draft.customCompany.trim()
+          : draft.company.trim();
+      const deadlineMs =
+        draft.hasEnd && draft.endDate && draft.endTime
+          ? zonedInstant(draft.endDate, draft.endTime, localTimezone())
+          : null;
+      const numericStipend =
+        draft.compensation === "Paid" && draft.stipendAmount.trim()
+          ? Number(draft.stipendAmount.replace(/[^0-9.]/g, ""))
+          : null;
+
+      await createOpportunity({
+        title: draft.title.trim(),
+        description: draft.description.trim(),
+        opportunity_type: draft.opportunityType,
+        company_name: companyName || null,
+        location:
+          draft.workMode === "Virtual"
+            ? "Virtual"
+            : draft.location.trim() || "Chennai",
+        work_mode: draft.workMode,
+        salary_min:
+          numericStipend && Number.isFinite(numericStipend)
+            ? numericStipend
+            : null,
+        deadline: deadlineMs ? new Date(deadlineMs).toISOString() : null,
+        cover_image_url: coverImageUrl,
+        ctc_range: draft.ctcRange || null,
+        compensation_type: draft.compensation,
+        stipend_amount:
+          draft.compensation === "Paid" && draft.stipendAmount.trim()
+            ? draft.stipendAmount.replace(/^₹\s*/, "").trim()
+            : null,
+        expected_skills: draft.expectedSkills.trim() || null,
+        experience_required: draft.experienceRequired || null,
+      });
+
+      setOpportunityDraft(emptyOpportunity());
+      setWorkflow(null);
+      onOpportunityPublished?.();
+      setFeedNotice("Opportunity published to Opportunities!");
+    } catch (err) {
+      setWorkflow(null);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not publish opportunity. Please try again.",
+      );
+    } finally {
+      setPublishing(false);
+      setUploadStatus(null);
+    }
+  };
+
   const handleToggleLike = async (postId: string) => {
     setPosts((current) =>
       current.map((p) =>
@@ -1427,6 +1550,26 @@ export function CommunityFeed({
     ? (posts.find((p) => p.id === openPostId) ?? null)
     : null;
 
+  if (workflow === "opportunity")
+    return (
+      <>
+        <OpportunityComposer
+          draft={opportunityDraft}
+          setDraft={setOpportunityDraft}
+          companyOptions={companyOptions}
+          onClose={() => {
+            if (!publishing) setWorkflow(null);
+          }}
+          onPublish={(draftToSave) => {
+            void handlePublishOpportunity(draftToSave);
+          }}
+        />
+        {publishing && uploadStatus && (
+          <PublishingOverlay message={uploadStatus} />
+        )}
+      </>
+    );
+
   if (workflow)
     return (
       <>
@@ -1498,11 +1641,9 @@ export function CommunityFeed({
           <button
             className="feed-composer__prompt"
             disabled={publishing}
-            onClick={() => setCreateOpen(true)}
+            onClick={() => openCreation("post", false)}
           >
-            {publishing
-              ? uploadStatus || "Publishing to Supabase…"
-              : "Create a Post"}
+            {publishing ? uploadStatus || "Publishing…" : "Create a Post"}
           </button>
           <div className="feed-composer__attachments">
             <button

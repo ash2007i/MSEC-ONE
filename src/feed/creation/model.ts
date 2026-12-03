@@ -157,3 +157,110 @@ export type FeedPreview = {
   scheduledAt: string;
   event?: EventDraft;
 };
+
+export const opportunityTypes = ["Job", "Internship", "Fellowship"] as const;
+export type OpportunityType = (typeof opportunityTypes)[number];
+
+export const ctcRanges = [
+  "Up to ₹3 LPA",
+  "₹3 – ₹6 LPA",
+  "₹6 – ₹10 LPA",
+  "₹10 – ₹15 LPA",
+  "₹15 – ₹25 LPA",
+  "₹25+ LPA",
+  "Not disclosed",
+] as const;
+
+export const experienceRanges = [
+  "Fresher / 0 years",
+  "0 – 1 year",
+  "1 – 3 years",
+  "3 – 5 years",
+  "5+ years",
+] as const;
+
+export const defaultCompanyOptions = [
+  "Zoho",
+  "TCS",
+  "Infosys",
+  "Freshworks",
+  "Cognizant",
+  "Wipro",
+  "Accenture",
+  "HCLTech",
+  "MSGI Network",
+] as const;
+
+export type OpportunityDraft = {
+  opportunityType: OpportunityType;
+  title: string;
+  ctcRange: string;
+  workMode: "Virtual" | "On-site";
+  location: string;
+  compensation: "Paid" | "Unpaid";
+  stipendAmount: string;
+  company: string;
+  customCompany: string;
+  description: string;
+  expectedSkills: string;
+  experienceRequired: string;
+  hasEnd: boolean;
+  endDate: string;
+  endTime: string;
+  cover: File | null;
+};
+
+export const emptyOpportunity = (): OpportunityDraft => ({
+  opportunityType: "Job",
+  title: "",
+  ctcRange: "",
+  workMode: "Virtual",
+  location: "",
+  compensation: "Paid",
+  stipendAmount: "",
+  company: "",
+  customCompany: "",
+  description: "",
+  expectedSkills: "",
+  experienceRequired: "",
+  hasEnd: false,
+  endDate: "",
+  endTime: "",
+  cover: null,
+});
+
+export function opportunityErrors(draft: OpportunityDraft, now = Date.now()) {
+  const errors: Partial<Record<keyof OpportunityDraft, string>> = {};
+  if (!draft.title.trim() || draft.title.trim().length < 2) {
+    errors.title = "Enter a role title (e.g. Software Engineer or Security Intern).";
+  }
+  const resolvedCompany =
+    draft.company === "__other__" ? draft.customCompany.trim() : draft.company.trim();
+  if (!resolvedCompany) {
+    if (draft.company === "__other__") {
+      errors.customCompany = "Enter the company or organization name.";
+    } else {
+      errors.company = "Select a company or organization.";
+    }
+  }
+  if (!draft.description.trim() || draft.description.trim().length < 10) {
+    errors.description = "Add at least 10 characters describing the opportunity.";
+  }
+  if (draft.compensation === "Paid" && draft.stipendAmount.trim()) {
+    const numeric = Number(draft.stipendAmount.replace(/[^0-9.]/g, ""));
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      errors.stipendAmount = "Enter a valid stipend amount.";
+    }
+  }
+  if (draft.hasEnd) {
+    if (!draft.endDate) errors.endDate = "Choose an application end date.";
+    if (!draft.endTime) errors.endTime = "Choose an application end time.";
+    if (draft.endDate && draft.endTime) {
+      const endMs = zonedInstant(draft.endDate, draft.endTime, localTimezone());
+      if (endMs === null || endMs <= now) {
+        errors.endDate = "Choose a future end date and time.";
+      }
+    }
+  }
+  return errors;
+}

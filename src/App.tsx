@@ -72,6 +72,11 @@ import {
   type SettingsSection,
   type UserSettings,
 } from "./settings/model";
+import {
+  initDeviceNotifications,
+  showIncomingMessageNotification,
+} from "./backend/localPush";
+import { parseChatAttachment } from "./backend/messaging";
 import type { ReportablePerson, SettingsRoute } from "./settings/ui";
 import type { ActiveChatTarget } from "./messaging/Messaging";
 import { useAuth } from "./backend/AuthContext";
@@ -2681,7 +2686,26 @@ function EventsScreen({
                   .charAt(0)
                   .toUpperCase();
                 return (
-                  <article key={opp.id} id={`network-${opp.id}`} tabIndex={-1}>
+                  <article
+                    key={opp.id}
+                    id={`network-${opp.id}`}
+                    tabIndex={-1}
+                    style={
+                      opp.cover_image_url ? { overflow: "hidden" } : undefined
+                    }
+                  >
+                    {opp.cover_image_url && (
+                      <div
+                        style={{
+                          width: "calc(100% + 36px)",
+                          height: "136px",
+                          margin: "-18px -18px 14px",
+                          backgroundImage: `linear-gradient(180deg, rgba(7, 22, 47, 0.14), rgba(7, 22, 47, 0.58)), url(${opp.cover_image_url})`,
+                          backgroundSize: "cover",
+                          backgroundPosition: "center",
+                        }}
+                      />
+                    )}
                     <div className="opportunity-head">
                       <span className="company-tile">{tileChar}</span>
                       <div>
@@ -2692,11 +2716,53 @@ function EventsScreen({
                         <p>
                           {opp.location || "Chennai"}
                           {opp.work_mode ? ` · ${opp.work_mode}` : ""}
+                          {opp.compensation_type
+                            ? ` · ${opp.compensation_type}`
+                            : ""}
                         </p>
                       </div>
                       <VerifyBadge label={opp.opportunity_type || "Role"} />
                     </div>
+                    {(opp.ctc_range ||
+                      opp.stipend_amount ||
+                      opp.experience_required) && (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: "6px",
+                          marginBottom: "10px",
+                          fontSize: "0.76rem",
+                          fontWeight: 600,
+                        }}
+                      >
+                        {opp.ctc_range && (
+                          <span className="set-pill">CTC: {opp.ctc_range}</span>
+                        )}
+                        {opp.stipend_amount && (
+                          <span className="set-pill">
+                            ₹{opp.stipend_amount}/mo
+                          </span>
+                        )}
+                        {opp.experience_required && (
+                          <span className="set-pill">
+                            {opp.experience_required}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <p>{opp.description}</p>
+                    {opp.expected_skills && (
+                      <p
+                        style={{
+                          fontSize: "0.78rem",
+                          opacity: 0.85,
+                          marginTop: "-4px",
+                        }}
+                      >
+                        <b>Skills:</b> {opp.expected_skills}
+                      </p>
+                    )}
                     <button
                       disabled={busyId === opp.id || applied}
                       onClick={() => void handleApply(opp.id)}
@@ -3431,6 +3497,110 @@ export default function App({
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signedIn, authUser?.id, authProfile, authDetails, academicRecords]);
+
+  const activeChatRef = useRef(activeChat);
+  activeChatRef.current = activeChat;
+  const overlayRef = useRef(overlay);
+  overlayRef.current = overlay;
+  const directoryPeopleRef = useRef(directoryPeople);
+  directoryPeopleRef.current = directoryPeople;
+
+  useEffect(() => {
+    if (!signedIn || !authUser?.id) return;
+
+    let removeNotifListener: (() => void) | null = null;
+    void initDeviceNotifications(async (conversationId) => {
+      try {
+        const inbox = await getInboxConversations();
+        const found = inbox.find((i) => i.conversation.id === conversationId);
+        if (found) {
+          const other =
+            found.members.find((m) => m.user_id !== authUser.id) ??
+            found.members[0] ??
+            null;
+          openChat({
+            conversationId,
+            partnerUserId: other?.user_id ?? null,
+            partnerName: other?.full_name?.trim() || "MSGI Member",
+            partnerAvatar: other?.avatar_url ?? null,
+            partnerHeadline: other?.headline?.trim() || "MSGI alumni",
+          });
+        } else {
+          setOverlay("none");
+          setScreen("inbox");
+        }
+      } catch {
+        setOverlay("none");
+        setScreen("inbox");
+      }
+    }).then((cleanup) => {
+      removeNotifListener = cleanup;
+    });
+
+    const refreshInboxBadge = () => {
+      void getInboxConversations()
+        .then((list) =>
+          setInboxUnread(list.reduce((sum, item) => sum + item.unreadCount, 0)),
+        )
+        .catch(() => {});
+    };
+
+    const msgChannel = supabase
+      .channel(`global-msg-notify:${authUser.id}`)
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "messages" },
+        (payload) => {
+          const incoming = payload.new as {
+            id: string;
+            conversation_id: string;
+            sender_id: string;
+            message_text: string | null;
+            attachment_path: string | null;
+          };
+
+          refreshInboxBadge();
+
+          if (!incoming || incoming.sender_id === authUser.id) return;
+
+          const viewingThisChat =
+            overlayRef.current === "chat" &&
+            activeChatRef.current?.conversationId === incoming.conversation_id;
+          if (viewingThisChat) return;
+
+          const sender = directoryPeopleRef.current.find(
+            (p) => p.userId === incoming.sender_id,
+          );
+          const att = parseChatAttachment(incoming.attachment_path);
+          const bodyText = incoming.message_text?.trim()
+            ? incoming.message_text.trim().slice(0, 120)
+            : att
+              ? att.kind === "image"
+                ? "Sent a photo"
+                : `Sent a file: ${att.name}`
+              : "Sent you a message";
+
+          void showIncomingMessageNotification({
+            senderName: sender?.name || "New MSGI Message",
+            body: bodyText,
+            conversationId: incoming.conversation_id,
+          });
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "message_reads" },
+        () => {
+          refreshInboxBadge();
+        },
+      )
+      .subscribe();
+
+    return () => {
+      removeNotifListener?.();
+      void supabase.removeChannel(msgChannel);
+    };
+  }, [signedIn, authUser?.id]);
 
   // Load live Directory, Departments, Events, Opportunities, Mentorship Requests, Map Markers & Inbox Unread Count
   const loadDirectoryData = useCallback(async () => {
@@ -4301,6 +4471,7 @@ export default function App({
         focusPostId={feedTarget}
         onCreationChange={setFeedCreationOpen}
         onEventPublished={() => void loadEventsAndOpportunities()}
+        onOpportunityPublished={() => void loadEventsAndOpportunities()}
         communityPreferences={settings.community}
         onOpenCommunityPreferences={() => openSettings("community")}
       />

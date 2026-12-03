@@ -1267,6 +1267,23 @@ export function MessagingInbox({
   );
 }
 
+const DEFAULT_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
+
+function parseReplyMessage(raw: string | null): {
+  replyAuthor: string | null;
+  replySnippet: string | null;
+  body: string;
+} {
+  if (!raw) return { replyAuthor: null, replySnippet: null, body: "" };
+  const match = raw.match(/^↩\s*([^:\n]+):\s*([^\n]+)\n—\n([\s\S]*)$/);
+  if (!match) return { replyAuthor: null, replySnippet: null, body: raw };
+  return {
+    replyAuthor: match[1].trim(),
+    replySnippet: match[2].trim(),
+    body: match[3],
+  };
+}
+
 export function ConversationScreen({
   chat,
   onBack,
@@ -1287,6 +1304,215 @@ export function ConversationScreen({
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(
     null,
   );
+  const [menuMessage, setMenuMessage] = useState<ChatMessage | null>(null);
+  const [replyTo, setReplyTo] = useState<{
+    id: string;
+    author: string;
+    snippet: string;
+  } | null>(null);
+  const [forwardTarget, setForwardTarget] = useState<ChatMessage | null>(null);
+  const [forwardDirectory, setForwardDirectory] = useState<DirectoryMember[]>(
+    [],
+  );
+  const [forwardBusyId, setForwardBusyId] = useState<string | null>(null);
+  const [reportTarget, setReportTarget] = useState<ChatMessage | null>(null);
+
+  const reactionsKey = `msgi_msg_reactions_${chat.conversationId}`;
+  const pinnedKey = `msgi_msg_pinned_${chat.conversationId}`;
+
+  const [reactionsByMsg, setReactionsByMsg] = useState<
+    Record<string, Record<string, string>>
+  >(() => {
+    try {
+      return JSON.parse(localStorage.getItem(reactionsKey) || "{}");
+    } catch {
+      return {};
+    }
+  });
+
+  const [pinnedMessageId, setPinnedMessageId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(pinnedKey) || null;
+    } catch {
+      return null;
+    }
+  });
+
+  const msgPressTimerRef = useRef<number | null>(null);
+  const msgPressMovedRef = useRef(false);
+  const metaChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(
+    null,
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(reactionsKey, JSON.stringify(reactionsByMsg));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [reactionsByMsg, reactionsKey]);
+
+  useEffect(() => {
+    try {
+      if (pinnedMessageId) localStorage.setItem(pinnedKey, pinnedMessageId);
+      else localStorage.removeItem(pinnedKey);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [pinnedMessageId, pinnedKey]);
+
+  useEffect(() => {
+    const ch = supabase.channel(`chat-meta:${chat.conversationId}`, {
+      config: { broadcast: { self: false } },
+    });
+    metaChannelRef.current = ch;
+    ch.on("broadcast", { event: "reaction" }, ({ payload }) => {
+      const p = payload as {
+        messageId?: string;
+        userId?: string;
+        emoji?: string | null;
+      };
+      if (!p?.messageId || !p?.userId) return;
+      setReactionsByMsg((prev) => {
+        const msgMap = { ...(prev[p.messageId!] ?? {}) };
+        if (p.emoji) msgMap[p.userId!] = p.emoji;
+        else delete msgMap[p.userId!];
+        return { ...prev, [p.messageId!]: msgMap };
+      });
+    })
+      .on("broadcast", { event: "pin" }, ({ payload }) => {
+        const p = payload as { messageId?: string | null };
+        setPinnedMessageId(p?.messageId ?? null);
+      })
+      .subscribe();
+
+    return () => {
+      metaChannelRef.current = null;
+      void supabase.removeChannel(ch);
+    };
+  }, [chat.conversationId]);
+
+  const cancelMsgLongPress = () => {
+    if (msgPressTimerRef.current !== null) {
+      window.clearTimeout(msgPressTimerRef.current);
+      msgPressTimerRef.current = null;
+    }
+  };
+
+  const startMsgLongPress = (msg: ChatMessage) => {
+    cancelMsgLongPress();
+    msgPressMovedRef.current = false;
+    msgPressTimerRef.current = window.setTimeout(() => {
+      if (!msgPressMovedRef.current) {
+        setMenuMessage(msg);
+        setSelectedMessageId(msg.id);
+      }
+    }, 420);
+  };
+
+  const handleToggleReaction = (msg: ChatMessage, emoji: string) => {
+    if (!user?.id) return;
+    const currentEmoji = reactionsByMsg[msg.id]?.[user.id] ?? null;
+    const nextEmoji = currentEmoji === emoji ? null : emoji;
+
+    setReactionsByMsg((prev) => {
+      const msgMap = { ...(prev[msg.id] ?? {}) };
+      if (nextEmoji) msgMap[user.id] = nextEmoji;
+      else delete msgMap[user.id];
+      return { ...prev, [msg.id]: msgMap };
+    });
+
+    void metaChannelRef.current?.send({
+      type: "broadcast",
+      event: "reaction",
+      payload: { messageId: msg.id, userId: user.id, emoji: nextEmoji },
+    });
+    setMenuMessage(null);
+    setSelectedMessageId(null);
+  };
+
+  const handleTogglePin = (msg: ChatMessage) => {
+    const nextId = pinnedMessageId === msg.id ? null : msg.id;
+    setPinnedMessageId(nextId);
+    void metaChannelRef.current?.send({
+      type: "broadcast",
+      event: "pin",
+      payload: { messageId: nextId },
+    });
+    setMenuMessage(null);
+    setSelectedMessageId(null);
+    setToast(nextId ? "Message pinned" : "Message unpinned");
+  };
+
+  const handleDownloadAttachment = async (att: ChatAttachmentMeta) => {
+    setMenuMessage(null);
+    setSelectedMessageId(null);
+    try {
+      const res = await fetch(att.url);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = att.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setToast(`Downloading ${att.name}`);
+    } catch {
+      setToast("Could not download attachment");
+    }
+  };
+
+  const openForwardPicker = (msg: ChatMessage) => {
+    setMenuMessage(null);
+    setSelectedMessageId(null);
+    setForwardTarget(msg);
+    if (forwardDirectory.length === 0) {
+      void listAlumniDirectory()
+        .then((rows) =>
+          setForwardDirectory(rows.filter((r) => r.user_id !== user?.id)),
+        )
+        .catch(() => {});
+    }
+  };
+
+  const handleForwardTo = async (member: DirectoryMember) => {
+    if (!forwardTarget || forwardBusyId) return;
+    setForwardBusyId(member.user_id);
+    try {
+      const cid = await getOrCreateDirectConversation(member.user_id);
+      const parsed = parseReplyMessage(forwardTarget.message_text);
+      await sendMessage(cid, parsed.body, forwardTarget.attachment_path);
+      setForwardTarget(null);
+      setToast(`Forwarded to ${member.full_name}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not forward message.",
+      );
+    } finally {
+      setForwardBusyId(null);
+    }
+  };
+
+  const handleReportMessage = async (reason: string) => {
+    if (!reportTarget || !user?.id) return;
+    try {
+      await supabase.from("content_reports").insert({
+        reporter_id: user.id,
+        target_type: "message",
+        target_id: reportTarget.id,
+        reason,
+        details:
+          reportTarget.message_text?.slice(0, 200) || "Reported chat message",
+        status: "pending",
+      });
+    } catch {
+      // Fall back gracefully if moderation table schema differs
+    }
+    setReportTarget(null);
+    setToast("Message reported to moderators");
+  };
   const [previewAttachment, setPreviewAttachment] =
     useState<ChatAttachmentMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1839,11 +2065,16 @@ export function ConversationScreen({
           pendingFile,
         );
       }
+      const outboundText =
+        replyTo && trimmed
+          ? `↩ ${replyTo.author}: ${replyTo.snippet}\n—\n${trimmed}`
+          : trimmed;
       const saved = await sendMessage(
         chat.conversationId,
-        trimmed,
+        outboundText,
         attachmentPayload,
       );
+      setReplyTo(null);
       setMessages((prev) =>
         prev.some((m) => m.id === saved.id) ? prev : [...prev, saved],
       );
@@ -1943,7 +2174,6 @@ export function ConversationScreen({
                 }}
               />
               {isPartnerOnline ? "Online" : "Offline"}
-              {chat.partnerHeadline ? ` · ${chat.partnerHeadline}` : ""}
             </small>
           </span>
         </button>
@@ -2048,7 +2278,53 @@ export function ConversationScreen({
           />
         </div>
       )}
-
+      {pinnedMessageId &&
+        (() => {
+          const pinnedMsg = messages.find((m) => m.id === pinnedMessageId);
+          if (!pinnedMsg) return null;
+          const parsed = parseReplyMessage(pinnedMsg.message_text);
+          const att = parseChatAttachment(pinnedMsg.attachment_path);
+          return (
+            <div className="msg-pinned-bar">
+              <button
+                type="button"
+                onClick={() => {
+                  document
+                    .getElementById(`chat-msg-${pinnedMsg.id}`)
+                    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                }}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  border: 0,
+                  background: "transparent",
+                  textAlign: "left",
+                  color: "inherit",
+                  cursor: "pointer",
+                }}
+              >
+                <strong style={{ display: "block", fontSize: "0.72rem" }}>
+                  📌 Pinned message
+                </strong>
+                <span
+                  style={{
+                    display: "block",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {parsed.body || att?.name || "Attachment"}
+                </span>
+              </button>
+              <IconButton
+                icon="close"
+                label="Unpin message"
+                onClick={() => handleTogglePin(pinnedMsg)}
+              />
+            </div>
+          );
+        })()}
       <div
         className="msg-chat-scroll"
         ref={scroller}
@@ -2096,10 +2372,13 @@ export function ConversationScreen({
               const isSelected = selectedMessageId === msg.id;
               const isRead = isMine && readByPartnerIds.has(msg.id);
               const attachment = parseChatAttachment(msg.attachment_path);
+              const parsed = parseReplyMessage(msg.message_text);
+              const reactions = Object.values(reactionsByMsg[msg.id] ?? {});
 
               return (
                 <div
                   key={msg.id}
+                  id={`chat-msg-${msg.id}`}
                   className={`msg-message-row ${isMine ? "is-outgoing" : "is-incoming"}`}
                   style={{
                     flexDirection: "column",
@@ -2108,19 +2387,38 @@ export function ConversationScreen({
                 >
                   <div
                     className="msg-bubble"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedMessageId((curr) =>
-                        curr === msg.id ? null : msg.id,
-                      );
+                    onTouchStart={() => startMsgLongPress(msg)}
+                    onTouchMove={() => {
+                      msgPressMovedRef.current = true;
+                      cancelMsgLongPress();
+                    }}
+                    onTouchEnd={cancelMsgLongPress}
+                    onTouchCancel={cancelMsgLongPress}
+                    onMouseDown={() => startMsgLongPress(msg)}
+                    onMouseUp={cancelMsgLongPress}
+                    onMouseLeave={cancelMsgLongPress}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      cancelMsgLongPress();
+                      setMenuMessage(msg);
+                      setSelectedMessageId(msg.id);
                     }}
                     style={{
-                      cursor: "pointer",
                       outline: isSelected
-                        ? "2px solid rgba(216, 188, 131, 0.9)"
+                        ? "2px solid rgba(216, 188, 131, 0.95)"
                         : undefined,
                     }}
                   >
+                    {parsed.replyAuthor && parsed.replySnippet && (
+                      <div className="msg-reply-quote">
+                        <strong
+                          style={{ display: "block", fontSize: "0.72rem" }}
+                        >
+                          {parsed.replyAuthor}
+                        </strong>
+                        <span>{parsed.replySnippet}</span>
+                      </div>
+                    )}
                     {attachment && attachment.kind === "image" && (
                       <button
                         type="button"
@@ -2133,7 +2431,7 @@ export function ConversationScreen({
                           padding: 0,
                           border: 0,
                           background: "transparent",
-                          marginBottom: msg.message_text ? "6px" : "4px",
+                          marginBottom: parsed.body ? "6px" : "4px",
                           cursor: "pointer",
                         }}
                         aria-label={`View image ${attachment.name}`}
@@ -2169,7 +2467,7 @@ export function ConversationScreen({
                           background: "rgba(255,255,255,0.14)",
                           color: "inherit",
                           textAlign: "left",
-                          marginBottom: msg.message_text ? "6px" : "4px",
+                          marginBottom: parsed.body ? "6px" : "4px",
                           maxWidth: "240px",
                           cursor: "pointer",
                         }}
@@ -2197,18 +2495,19 @@ export function ConversationScreen({
                         </span>
                       </button>
                     )}
-                    {msg.message_text && (
+                    {parsed.body && (
                       <p
                         className="msg-message-text"
                         style={{ whiteSpace: "pre-wrap" }}
                       >
-                        {msg.message_text}
+                        {parsed.body}
                       </p>
                     )}
                     <span
                       className="msg-receipt msg-receipt--sent"
                       title={isMine ? (isRead ? "Read" : "Sent") : undefined}
                     >
+                      {pinnedMessageId === msg.id && <span>📌</span>}
                       <time>{formatChatTime(msg.created_at)}</time>
                       {isMine && (
                         <span
@@ -2227,62 +2526,11 @@ export function ConversationScreen({
                     </span>
                   </div>
 
-                  {isSelected && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        marginTop: "4px",
-                        padding: "4px 8px",
-                        borderRadius: "12px",
-                        background: "rgba(11, 31, 69, 0.92)",
-                        color: "#ffffff",
-                        fontSize: "0.76rem",
-                        boxShadow: "0 4px 12px rgba(7, 22, 47, 0.18)",
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleCopy(
-                            msg.message_text || attachment?.url || "",
-                          )
-                        }
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "4px",
-                          padding: "4px 8px",
-                          border: 0,
-                          borderRadius: "8px",
-                          background: "rgba(255,255,255,0.12)",
-                          color: "#ffffff",
-                          cursor: "pointer",
-                        }}
-                      >
-                        <ChatIcon name="copy" size={13} /> Copy
-                      </button>
-                      {isMine && (
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(msg)}
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                            padding: "4px 8px",
-                            border: 0,
-                            borderRadius: "8px",
-                            background: "rgba(239, 68, 68, 0.25)",
-                            color: "#fecaca",
-                            cursor: "pointer",
-                          }}
-                        >
-                          <ChatIcon name="trash" size={13} /> Delete
-                        </button>
-                      )}
+                  {reactions.length > 0 && (
+                    <div className="msg-reactions-row">
+                      {reactions.map((emoji, idx) => (
+                        <span key={`${msg.id}-r-${idx}`}>{emoji}</span>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -2316,6 +2564,45 @@ export function ConversationScreen({
           style={{ display: "none" }}
           onChange={handleSelectDocument}
         />
+
+        {replyTo && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              padding: "6px 10px",
+              marginBottom: "8px",
+              borderLeft: "3px solid #d8bc83",
+              borderRadius: "10px",
+              background: "rgba(11, 31, 69, 0.08)",
+              fontSize: "0.8rem",
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <strong style={{ display: "block", fontSize: "0.74rem" }}>
+                Replying to {replyTo.author}
+              </strong>
+              <span
+                style={{
+                  display: "block",
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  opacity: 0.8,
+                }}
+              >
+                {replyTo.snippet}
+              </span>
+            </div>
+            <IconButton
+              icon="close"
+              label="Cancel reply"
+              onClick={() => setReplyTo(null)}
+            />
+          </div>
+        )}
 
         {pendingFile && (
           <div
@@ -2684,6 +2971,191 @@ export function ConversationScreen({
             </div>
           </div>
         </div>
+      )}
+      {menuMessage &&
+        (() => {
+          const isMine = menuMessage.sender_id === user?.id;
+          const att = parseChatAttachment(menuMessage.attachment_path);
+          const parsed = parseReplyMessage(menuMessage.message_text);
+          const myReaction = user?.id
+            ? reactionsByMsg[menuMessage.id]?.[user.id]
+            : null;
+
+          return (
+            <div
+              className="msg-context-backdrop"
+              onClick={() => {
+                setMenuMessage(null);
+                setSelectedMessageId(null);
+              }}
+            >
+              <div
+                className={`msg-context-sheet ${isMine ? "is-right" : "is-left"}`}
+                role="menu"
+                aria-label="Message options"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="msg-react-bar">
+                  {DEFAULT_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      className={myReaction === emoji ? "is-picked" : ""}
+                      onClick={() => handleToggleReaction(menuMessage, emoji)}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  className="msg-context-item"
+                  onClick={() => {
+                    setReplyTo({
+                      id: menuMessage.id,
+                      author: isMine ? "You" : chat.partnerName,
+                      snippet: (parsed.body || att?.name || "Attachment").slice(
+                        0,
+                        70,
+                      ),
+                    });
+                    setMenuMessage(null);
+                    setSelectedMessageId(null);
+                    composer.current?.focus();
+                  }}
+                >
+                  <span>Reply</span>
+                  <span>↩</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="msg-context-item"
+                  onClick={() => {
+                    setMenuMessage(null);
+                    void handleCopy(parsed.body || att?.url || "");
+                  }}
+                >
+                  <span>Copy</span>
+                  <ChatIcon name="copy" size={16} />
+                </button>
+
+                {att && (
+                  <button
+                    type="button"
+                    className="msg-context-item"
+                    onClick={() => void handleDownloadAttachment(att)}
+                  >
+                    <span>Download</span>
+                    <span>⬇</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="msg-context-item"
+                  onClick={() => openForwardPicker(menuMessage)}
+                >
+                  <span>Forward</span>
+                  <ChatIcon name="forward" size={16} />
+                </button>
+
+                <button
+                  type="button"
+                  className="msg-context-item"
+                  onClick={() => handleTogglePin(menuMessage)}
+                >
+                  <span>
+                    {pinnedMessageId === menuMessage.id ? "Unpin" : "Pin"}
+                  </span>
+                  <span>📌</span>
+                </button>
+
+                {!isMine && (
+                  <button
+                    type="button"
+                    className="msg-context-item is-danger"
+                    onClick={() => {
+                      setReportTarget(menuMessage);
+                      setMenuMessage(null);
+                      setSelectedMessageId(null);
+                    }}
+                  >
+                    <span>Report</span>
+                    <span>⚑</span>
+                  </button>
+                )}
+
+                {isMine && (
+                  <button
+                    type="button"
+                    className="msg-context-item is-danger"
+                    onClick={() => {
+                      setDeleteTarget(menuMessage);
+                      setMenuMessage(null);
+                    }}
+                  >
+                    <span>Delete</span>
+                    <ChatIcon name="trash" size={16} />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+      {forwardTarget && (
+        <Dialog
+          title="Forward message to"
+          onClose={() => setForwardTarget(null)}
+        >
+          <div className="msg-recipient-list">
+            {forwardDirectory.map((member) => (
+              <button
+                key={member.user_id}
+                disabled={forwardBusyId === member.user_id}
+                onClick={() => void handleForwardTo(member)}
+              >
+                <LiveAvatar
+                  name={member.full_name}
+                  image={member.avatar_url}
+                  small
+                />
+                <span>
+                  <strong>{member.full_name}</strong>
+                  <small>
+                    {member.company || member.city || "MSGI Alumni"}
+                  </small>
+                </span>
+                <ChatIcon name="forward" size={17} />
+              </button>
+            ))}
+            {forwardDirectory.length === 0 && (
+              <p className="msg-panel-note">Loading alumni list…</p>
+            )}
+          </div>
+        </Dialog>
+      )}
+
+      {reportTarget && (
+        <Dialog title="Report message" onClose={() => setReportTarget(null)}>
+          <p className="msg-panel-note">Why are you reporting this message?</p>
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            {["Spam or scam", "Harassment", "Inappropriate content"].map(
+              (reason) => (
+                <button
+                  key={reason}
+                  type="button"
+                  className="msg-secondary"
+                  onClick={() => void handleReportMessage(reason)}
+                >
+                  {reason}
+                </button>
+              ),
+            )}
+          </div>
+        </Dialog>
       )}
     </div>
   );

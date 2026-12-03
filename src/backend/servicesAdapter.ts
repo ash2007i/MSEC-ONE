@@ -616,8 +616,15 @@ const passwordAuthService: AuthService = {
 // 3. NotificationService (Ash's NotificationsPage + Header Bell)
 // ============================================================================
 
-function mapNotificationKind(type: string): NotificationKind {
-  switch (type) {
+function mapNotificationKind(
+  type: string,
+  targetType?: string | null,
+): NotificationKind {
+  switch ((type || '').trim().toLowerCase()) {
+    case 'new_post':
+    case 'post_created':
+    case 'post':
+      return 'new-post';
     case 'post_like':
       return 'post-liked';
     case 'post_comment':
@@ -625,9 +632,14 @@ function mapNotificationKind(type: string): NotificationKind {
     case 'post_mention':
       return 'post-mentioned';
     case 'message':
+    case 'new_message':
+    case 'chat_message':
       return 'message';
     case 'mentorship_request':
+    case 'connection_request':
       return 'connection-request';
+    case 'connection_accepted':
+    case 'mentorship_accepted':
     case 'verification_status':
       return 'connection-accepted';
     case 'event_reminder':
@@ -636,6 +648,10 @@ function mapNotificationKind(type: string): NotificationKind {
     case 'opportunity':
       return 'opportunity';
     default:
+      if (targetType === 'message') return 'message';
+      if (targetType === 'feed') return 'new-post';
+      if (targetType === 'event') return 'event';
+      if (targetType === 'opportunity') return 'opportunity';
       return 'connection-accepted';
   }
 }
@@ -666,14 +682,18 @@ function mapNotificationTarget(
 }
 
 function toNetworkNotification(item: AppNotification): NetworkNotification {
-  const actorName = item.actor?.fullName?.trim() || 'MSGI One';
-  const subjectText = [item.title, item.body]
-    .filter((part) => part && part.trim())
-    .join(' — ');
+  const kind = mapNotificationKind(item.type, item.targetType);
+  const actorName =
+    item.actor?.fullName?.trim() || item.title?.trim() || 'MSGI Member';
+  const cleanBody = item.body?.trim() || '';
+  const subjectText =
+    kind === 'connection-accepted'
+      ? ''
+      : cleanBody;
 
   return {
     id: item.id,
-    kind: mapNotificationKind(item.type),
+    kind,
     actor: {
       name: actorName,
       ...(item.actor?.avatarUrl ? { image: item.actor.avatarUrl } : {}),

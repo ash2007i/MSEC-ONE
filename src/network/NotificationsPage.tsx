@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
-import { Avatar, FrostedIcon, Icon, GlassPanel, type IconName } from "../ui/chrome";
+import {
+  Avatar,
+  FrostedIcon,
+  Icon,
+  GlassPanel,
+  type IconName,
+} from "../ui/chrome";
 import { Button, ChipGroup, EmptyState, InlineMessage } from "../settings/ui";
 import {
   notificationCategories,
@@ -41,7 +47,9 @@ export function NotificationCard({
     minute: "2-digit",
   });
   return (
-    <article className={`glass-panel network-notification ${item.read ? "is-read" : "is-unread"}`}>
+    <article
+      className={`glass-panel network-notification ${item.read ? "is-read" : "is-unread"}`}
+    >
       <div className="network-notification__avatar">
         {item.actor.image ? (
           <Avatar person={item.actor} />
@@ -57,10 +65,26 @@ export function NotificationCard({
             {item.read ? "Read" : "Unread"}
           </span>
         </div>
-        <p>
-          <strong>{item.actor.name}</strong> {presentation.description}
-        </p>
-        {item.subject && <p className="network-notification__subject">{item.subject}</p>}
+        {item.kind === "message" ? (
+          <p>
+            <strong>{item.actor.name}</strong>{" "}
+            {item.subject
+              ? `texted "${item.subject}"`
+              : "sent you a new message."}
+          </p>
+        ) : (
+          <>
+            <p>
+              <strong>{item.actor.name}</strong> {presentation.description}
+            </p>
+            {item.subject && (
+              <p className="network-notification__subject">{item.subject}</p>
+            )}
+          </>
+        )}
+        {item.subject && (
+          <p className="network-notification__subject">{item.subject}</p>
+        )}
         <time dateTime={item.createdAt}>{dateLabel}</time>
         <div className="network-notification__actions">
           {item.target && (
@@ -125,11 +149,15 @@ export function NotificationsPage({
     setLoadError("");
     void (async () => {
       try {
-        const response = validateNotifications(await service.list(controller.signal));
+        const response = validateNotifications(
+          await service.list(controller.signal),
+        );
         if (!controller.signal.aborted) setItems(response);
       } catch {
         if (!controller.signal.aborted)
-          setLoadError("We couldn’t load your notifications. Please try again.");
+          setLoadError(
+            "We couldn’t load your notifications. Please try again.",
+          );
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -145,7 +173,8 @@ export function NotificationsPage({
     setNotice("");
     void action.run(
       async (signal) => {
-        if (ids.length) requireAcknowledgement((await service.markRead(ids, signal))?.saved);
+        if (ids.length)
+          requireAcknowledgement((await service.markRead(ids, signal))?.saved);
       },
       () => {
         const next = markNotificationsRead(items, ids);
@@ -157,7 +186,9 @@ export function NotificationsPage({
           if (problem) action.setError(problem);
         } else
           setNotice(
-            ids.length > 1 ? "All notifications marked as read." : "Notification marked as read.",
+            ids.length > 1
+              ? "All notifications marked as read."
+              : "Notification marked as read.",
           );
       },
     );
@@ -178,10 +209,15 @@ export function NotificationsPage({
 
   return (
     <NetworkPage title="Notifications" onBack={onBack}>
-      <p className="set-intro">Stay updated with what's happening across your network.</p>
+      <p className="set-intro">
+        Stay updated with what's happening across your network.
+      </p>
       <ChipGroup
         label="Notification categories"
-        options={notificationCategories.map((value) => ({ value, label: value }))}
+        options={notificationCategories.map((value) => ({
+          value,
+          label: value,
+        }))}
         selected={[category]}
         onToggle={(next) => {
           setCategory(next);
@@ -189,27 +225,35 @@ export function NotificationsPage({
         }}
       />
       <div className="network-notification-toolbar">
-        <span aria-live="polite">{loading ? "Loading updates…" : `${unread} unread`}</span>
+        <span aria-live="polite">
+          {loading ? "Loading updates…" : `${unread} unread`}
+        </span>
         <Button
           variant="ghost"
           className="set-button--compact"
           disabled={!unread || action.busy || loading || Boolean(loadError)}
-          onClick={() => markRead(items.filter((item) => !item.read).map((item) => item.id))}
+          onClick={() =>
+            markRead(items.filter((item) => !item.read).map((item) => item.id))
+          }
         >
           <Icon name="check" size={15} /> Mark All as Read
         </Button>
       </div>
       {!service && (
         <InlineMessage>
-          Live notifications are not connected yet. No activity has been invented, and no read or
-          dismiss actions will be saved until a notification service is connected.
+          Live notifications are not connected yet. No activity has been
+          invented, and no read or dismiss actions will be saved until a
+          notification service is connected.
         </InlineMessage>
       )}
       {loadError && (
         <InlineMessage
           tone="error"
           action={
-            <Button variant="ghost" onClick={() => setReload((value) => value + 1)}>
+            <Button
+              variant="ghost"
+              onClick={() => setReload((value) => value + 1)}
+            >
               Try again
             </Button>
           }
@@ -217,14 +261,17 @@ export function NotificationsPage({
           {loadError}
         </InlineMessage>
       )}
-      {action.error && <InlineMessage tone="error">{action.error}</InlineMessage>}
+      {action.error && (
+        <InlineMessage tone="error">{action.error}</InlineMessage>
+      )}
       <div className="set-visually-hidden" role="status">
         {notice}
       </div>
       {loading ? (
         <GlassPanel>
           <div className="network-notification-loading" role="status">
-            <span className="set-spinner" aria-hidden /> Loading your notifications…
+            <span className="set-spinner" aria-hidden /> Loading your
+            notifications…
           </div>
         </GlassPanel>
       ) : (

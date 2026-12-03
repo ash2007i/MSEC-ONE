@@ -54,6 +54,7 @@ export type NotificationCategory = (typeof notificationCategories)[number];
 export type NotificationKind =
   | "connection-request"
   | "connection-accepted"
+  | "new-post"
   | "post-liked"
   | "post-commented"
   | "post-mentioned"

@@ -1698,3 +1698,147 @@
 .msg-empty-icon {
   border-radius: 999px;
 }
+
+.msg-bubble,
+.msg-bubble *,
+.msg-message-text {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.msg-context-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  background: rgba(7, 22, 47, 0.36);
+  backdrop-filter: blur(4px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 20px;
+}
+
+.msg-context-sheet {
+  width: min(260px, 86vw);
+  border-radius: 18px;
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.96);
+  color: #0b1f45;
+  border: 1px solid rgba(197, 164, 109, 0.4);
+  box-shadow: 0 18px 42px rgba(7, 22, 47, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.msg-context-sheet.is-right {
+  align-self: flex-end;
+}
+
+.msg-context-sheet.is-left {
+  align-self: flex-start;
+}
+
+.msg-react-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 999px;
+  background: rgba(11, 31, 69, 0.06);
+  margin-bottom: 4px;
+}
+
+.msg-react-bar button {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 1.25rem;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.msg-react-bar button.is-picked {
+  background: rgba(216, 188, 131, 0.45);
+}
+
+.msg-context-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: #0b1f45;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.msg-context-item:hover {
+  background: rgba(11, 31, 69, 0.06);
+}
+
+.msg-context-item.is-danger {
+  color: #dc2626;
+}
+
+.msg-reactions-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: -6px;
+  margin-bottom: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid rgba(197, 164, 109, 0.45);
+  box-shadow: 0 2px 8px rgba(7, 22, 47, 0.1);
+  font-size: 0.82rem;
+}
+
+.msg-pinned-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: rgba(216, 188, 131, 0.22);
+  border-bottom: 1px solid rgba(197, 164, 109, 0.35);
+  font-size: 0.8rem;
+  color: #0b1f45;
+}
+
+.msg-reply-quote {
+  padding: 6px 9px;
+  margin-bottom: 6px;
+  border-left: 3px solid #d8bc83;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+/* Fill the full screen behind the bottom taskbar on Inbox -> Directory */
+.msg-inbox {
+  padding-bottom: 0 !important;
+}
+
+.msg-inbox-content {
+  padding-bottom: 120px !important;
+}
+
+.msg-inbox-content > .msg-recipient-list {
+  max-height: none !important;
+  height: auto !important;
+  overflow: visible !important;
+  flex: none !important;
+}

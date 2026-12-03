@@ -13,6 +13,12 @@ export interface Opportunity {
   salary_min: number | null;
   salary_max: number | null;
   deadline: string | null;
+  cover_image_url?: string | null;
+  ctc_range?: string | null;
+  compensation_type?: string | null;
+  stipend_amount?: string | null;
+  expected_skills?: string | null;
+  experience_required?: string | null;
   status: string;
   created_at: string;
   updated_at: string;
@@ -134,6 +140,12 @@ export async function createOpportunity(input: {
   salary_min?: number | null;
   salary_max?: number | null;
   deadline?: string | null;
+  cover_image_url?: string | null;
+  ctc_range?: string | null;
+  compensation_type?: string | null;
+  stipend_amount?: string | null;
+  expected_skills?: string | null;
+  experience_required?: string | null;
 }): Promise<Opportunity> {
   const user = await requireAuthenticatedUser();
 

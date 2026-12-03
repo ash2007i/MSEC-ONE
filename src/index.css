@@ -2635,6 +2635,7 @@
   text-align: center;
 }
 .person-card > .avatar {
+  display: block;
   margin: 0 auto 16px;
   border: 3px solid var(--white);
   outline: 1px solid var(--gold);
@@ -2642,11 +2643,12 @@
   z-index: 0;
 }
 .person-card .verified {
-  display: inline-flex;
+  display: flex;
+  width: fit-content;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  margin: 0 auto 4px;
+  margin: 0 auto 6px;
   padding: 4px 10px;
   border-radius: 999px;
   color: var(--ink);
@@ -3511,41 +3513,88 @@ body,
   html,
   body,
   #root {
-    overflow: hidden;
-  }
-  .app-stage {
-    position: fixed;
-    inset: 0;
     width: 100%;
     height: 100%;
-    min-height: 100%;
-    display: block;
+    margin: 0;
     padding: 0;
   }
-  .phone-shell {
-    position: fixed;
-    inset: 0;
-    width: 100%;
-    max-width: 100%;
-    height: 100%;
-    border: 0;
-    border-radius: 0;
-    outline: 0;
+
+  @media (max-width: 959px) {
+    html,
+    body,
+    #root {
+      overflow: hidden;
+    }
+    .app-stage {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      min-height: 100%;
+      display: block;
+      padding: 0;
+    }
+    .phone-shell {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      max-width: 100%;
+      height: 100%;
+      border: 0;
+      border-radius: 0;
+      outline: 0;
+    }
+    .screen {
+      padding-bottom: 112px;
+    }
+    .bottom-nav {
+      bottom: 12px;
+    }
   }
-  .home-hero,
-  .topbar,
-  .map-header,
-  .feed-hero,
-  .profile-hero,
-  .auth-screen,
-  .msg-chat-header,
-  .fc-header {
-    padding-top: calc(16px + env(safe-area-inset-top, 0px));
-  }
-  .screen {
-    padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px));
-  }
-  .bottom-nav {
-    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-  }
+}
+
+/* Keep bottom sheets above the bottom navigation bar */
+.screen:has(.sheet-backdrop) {
+  z-index: 60;
+}
+
+.sheet-backdrop {
+  z-index: 90;
+}
+
+.bottom-sheet {
+  padding-bottom: max(28px, env(safe-area-inset-bottom, 0px));
+}
+
+.phone-shell:has(.sheet-backdrop) .bottom-nav {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+/* Keep map status pill, zoom controls, and pin card clear of the bottom taskbar */
+.map-screen .map-canvas {
+  inset: 0 !important;
+}
+
+.map-screen .privacy-note {
+  bottom: 118px !important;
+  left: 16px !important;
+  right: 16px !important;
+}
+
+.map-screen .msgi-map-controls {
+  bottom: 166px !important;
+}
+
+.map-screen .map-preview--slide {
+  bottom: 114px !important;
+}
+
+.map-screen .privacy-note.privacy-note--raised {
+  bottom: 304px !important;
+}
+
+.map-screen .msgi-map-controls.msgi-map-controls--raised {
+  bottom: 352px !important;
 }
