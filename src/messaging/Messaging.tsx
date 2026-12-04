@@ -7,6 +7,7 @@ import {
   type ChangeEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { ChatIcon, type ChatIconName } from "./ChatIcon";
 import { EmojiPicker } from "./EmojiPicker";
 import { useAnimatedDismiss } from "../ui/motion";
@@ -33,6 +34,10 @@ import {
   type InboxConversation,
 } from "../backend/messaging";
 import {
+  getMyMentorshipRequests,
+  type MentorshipRequest,
+} from "../backend/opportunities";
+import {
   listAlumniDirectory,
   type AcademicRecord,
   type Profile,
@@ -50,6 +55,19 @@ export type ActiveChatTarget = {
 };
 
 type DirectoryMember = Profile & { academicRecords: AcademicRecord[] };
+
+function extractConnectedUserIds(
+  requests: MentorshipRequest[],
+  myUserId: string,
+): Set<string> {
+  const ids = new Set<string>();
+  for (const r of requests) {
+    if (r.status !== "accepted") continue;
+    if (r.student_id === myUserId) ids.add(r.mentor_id);
+    else if (r.mentor_id === myUserId) ids.add(r.student_id);
+  }
+  return ids;
+}
 
 function formatChatTime(iso: string): string {
   const date = new Date(iso);
@@ -333,7 +351,8 @@ function Dialog({
       if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, []);
-  return (
+
+  const overlayNode = (
     <div className="msg-overlay" onClick={dismiss}>
       <div
         ref={ref}
@@ -354,6 +373,11 @@ function Dialog({
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(overlayNode, document.body);
+  }
+  return overlayNode;
 }
 
 function AttachmentPreviewDialog({
@@ -548,10 +572,12 @@ export function MessagingInbox({
   openChat,
   renderHeader,
   onUnreadTotalChange,
+  openPerson,
 }: {
   openChat: (target: ActiveChatTarget) => void;
   renderHeader: (compose: () => void, search: () => void) => ReactNode;
   onUnreadTotalChange?: (total: number) => void;
+  openPerson?: (userId: string) => void;
 }) {
   const { user } = useAuth();
   const [tab, setTab] = useState("Messages");
@@ -561,6 +587,11 @@ export function MessagingInbox({
   const [contactSearch, setContactSearch] = useState("");
   const [conversations, setConversations] = useState<InboxConversation[]>([]);
   const [directory, setDirectory] = useState<DirectoryMember[]>([]);
+  const [connectedIds, setConnectedIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [notConnectedTarget, setNotConnectedTarget] =
+    useState<DirectoryMember | null>(null);
   const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -592,6 +623,16 @@ export function MessagingInbox({
   useEffect(() => {
     return () => cancelLongPress();
   }, [cancelLongPress]);
+
+  const loadConnections = useCallback(async () => {
+    if (!user?.id) return;
+    try {
+      const reqs = await getMyMentorshipRequests();
+      setConnectedIds(extractConnectedUserIds(reqs, user.id));
+    } catch {
+      // Ignore connection list fetch error
+    }
+  }, [user?.id]);
 
   useEffect(() => {
     void getBlockedUserIds()
@@ -680,6 +721,7 @@ export function MessagingInbox({
   useEffect(() => {
     setLoading(true);
     void loadInbox();
+    void loadConnections();
     void listAlumniDirectory()
       .then((rows) => setDirectory(rows))
       .catch(() => {});
@@ -693,12 +735,19 @@ export function MessagingInbox({
           void loadInbox();
         },
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "mentorship_requests" },
+        () => {
+          void loadConnections();
+        },
+      )
       .subscribe();
 
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [loadInbox]);
+  }, [loadInbox, loadConnections]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -746,8 +795,18 @@ export function MessagingInbox({
     [directory, user?.id, blockedIds],
   );
 
+  const connectedAlumni = useMemo(
+    () => otherAlumni.filter((member) => connectedIds.has(member.user_id)),
+    [otherAlumni, connectedIds],
+  );
+
   const handleStartDirectChat = async (member: DirectoryMember) => {
     if (startingUserId) return;
+    if (!connectedIds.has(member.user_id)) {
+      setCompose(false);
+      setNotConnectedTarget(member);
+      return;
+    }
     setStartingUserId(member.user_id);
     try {
       const conversationId = await getOrCreateDirectConversation(
@@ -827,13 +886,13 @@ export function MessagingInbox({
               )}
             </label>
 
-            {otherAlumni.length > 0 && (
+            {connectedAlumni.length > 0 && (
               <section
                 className="msg-active-panel msg-frost"
                 aria-label="Start a chat"
               >
                 <div className="msg-section-label">
-                  <span className="msg-overline">ALUMNI IN YOUR NETWORK</span>
+                  <span className="msg-overline">CONNECTED ALUMNI</span>
                   <button
                     type="button"
                     className="msg-text-button"
@@ -843,7 +902,7 @@ export function MessagingInbox({
                   </button>
                 </div>
                 <div className="msg-active-list">
-                  {otherAlumni.slice(0, 8).map((member) => (
+                  {connectedAlumni.slice(0, 8).map((member) => (
                     <button
                       key={member.user_id}
                       disabled={startingUserId === member.user_id}
@@ -988,7 +1047,7 @@ export function MessagingInbox({
               >
                 {unreadOnly
                   ? "There are no unread conversations."
-                  : "Tap an alumnus above or start a new conversation to chat in real time."}
+                  : "Connect with alumni in the Directory to unlock direct messaging."}
               </EmptyState>
             )}
 
@@ -999,27 +1058,31 @@ export function MessagingInbox({
           </>
         ) : (
           <div className="msg-recipient-list">
-            {otherAlumni.map((member) => (
-              <button
-                key={member.user_id}
-                disabled={startingUserId === member.user_id}
-                onClick={() => void handleStartDirectChat(member)}
-              >
-                <LiveAvatar
-                  name={member.full_name}
-                  image={member.avatar_url}
-                  small
-                  online={onlineUserIds.has(member.user_id)}
-                />
-                <span>
-                  <strong>{member.full_name}</strong>
-                  <small>
-                    {member.company || member.city || "MSGI Network"}
-                  </small>
-                </span>
-                <ChatIcon name="forward" size={17} />
-              </button>
-            ))}
+            {otherAlumni.map((member) => {
+              const isConnected = connectedIds.has(member.user_id);
+              return (
+                <button
+                  key={member.user_id}
+                  disabled={startingUserId === member.user_id}
+                  onClick={() => void handleStartDirectChat(member)}
+                >
+                  <LiveAvatar
+                    name={member.full_name}
+                    image={member.avatar_url}
+                    small
+                    online={onlineUserIds.has(member.user_id)}
+                  />
+                  <span>
+                    <strong>{member.full_name}</strong>
+                    <small>
+                      {member.company || member.city || "MSGI Network"} ·{" "}
+                      {isConnected ? "Connected" : "Not connected"}
+                    </small>
+                  </span>
+                  <ChatIcon name="forward" size={17} />
+                </button>
+              );
+            })}
             {!otherAlumni.length && (
               <EmptyState title="No other members yet">
                 Alumni accounts will appear here as soon as they join.
@@ -1042,13 +1105,13 @@ export function MessagingInbox({
             <ChatIcon name="search" size={18} />
             <input
               autoFocus
-              placeholder="Search alumni or company"
+              placeholder="Search connected alumni"
               value={contactSearch}
               onChange={(e) => setContactSearch(e.target.value)}
             />
           </label>
           <div className="msg-recipient-list">
-            {otherAlumni
+            {connectedAlumni
               .filter((member) =>
                 `${member.full_name} ${member.company ?? ""} ${member.city ?? ""}`
                   .toLowerCase()
@@ -1075,11 +1138,58 @@ export function MessagingInbox({
                   <ChatIcon name="forward" size={17} />
                 </button>
               ))}
-            {!otherAlumni.some((member) =>
-              `${member.full_name} ${member.company ?? ""} ${member.city ?? ""}`
-                .toLowerCase()
-                .includes(contactSearch.trim().toLowerCase()),
-            ) && <p className="msg-panel-note">No alumni match your search.</p>}
+            {connectedAlumni.length === 0 ? (
+              <p className="msg-panel-note">
+                You don’t have any accepted connections yet. Send a connection
+                request from the Alumni Directory first.
+              </p>
+            ) : (
+              !connectedAlumni.some((member) =>
+                `${member.full_name} ${member.company ?? ""} ${member.city ?? ""}`
+                  .toLowerCase()
+                  .includes(contactSearch.trim().toLowerCase()),
+              ) && (
+                <p className="msg-panel-note">
+                  No connected alumni match your search.
+                </p>
+              )
+            )}
+          </div>
+        </Dialog>
+      )}
+
+      {notConnectedTarget && (
+        <Dialog
+          title="You are not connected"
+          onClose={() => setNotConnectedTarget(null)}
+        >
+          <p className="msg-panel-note">
+            You are not connected with{" "}
+            <strong>{notConnectedTarget.full_name}</strong>. Send a connection
+            request from their profile and wait for it to be accepted before
+            messaging.
+          </p>
+          <div className="msg-dialog-actions">
+            <button
+              type="button"
+              className="msg-secondary"
+              onClick={() => setNotConnectedTarget(null)}
+            >
+              Close
+            </button>
+            {openPerson && (
+              <button
+                type="button"
+                className="msg-primary"
+                onClick={() => {
+                  const uid = notConnectedTarget.user_id;
+                  setNotConnectedTarget(null);
+                  openPerson(uid);
+                }}
+              >
+                View Profile
+              </button>
+            )}
           </div>
         </Dialog>
       )}
@@ -1128,6 +1238,7 @@ export function MessagingInbox({
                   justifyContent: "center",
                   gap: "8px",
                   background: "#b42318",
+                  borderColor: "#b42318",
                 }}
               >
                 <CallSvgIcon kind="ban" size={16} />
@@ -1223,6 +1334,11 @@ export function ConversationScreen({
   const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [isPartnerConnected, setIsPartnerConnected] = useState(true);
+  const [notConnectedModalOpen, setNotConnectedModalOpen] = useState(false);
+  const [connectedIds, setConnectedIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(
     null,
   );
@@ -1292,9 +1408,53 @@ export function ConversationScreen({
     chat.partnerUserId && onlineUserIds.has(chat.partnerUserId),
   );
 
-  const handleStartCall = (mode: CallMode) => {
+  const checkPartnerConnection = useCallback(async (): Promise<boolean> => {
+    if (!chat.partnerUserId || !user?.id) return true;
+    try {
+      const reqs = await getMyMentorshipRequests();
+      const set = extractConnectedUserIds(reqs, user.id);
+      setConnectedIds(set);
+      const connected = set.has(chat.partnerUserId);
+      setIsPartnerConnected(connected);
+      return connected;
+    } catch {
+      return isPartnerConnected;
+    }
+  }, [chat.partnerUserId, user?.id, isPartnerConnected]);
+
+  useEffect(() => {
+    void checkPartnerConnection();
+    if (!chat.partnerUserId || !user?.id) return;
+
+    const connCh = supabase
+      .channel(`chat-conn:${chat.conversationId}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "mentorship_requests" },
+        () => {
+          void checkPartnerConnection();
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(connCh);
+    };
+  }, [
+    chat.conversationId,
+    chat.partnerUserId,
+    user?.id,
+    checkPartnerConnection,
+  ]);
+
+  const handleStartCall = async (mode: CallMode) => {
     if (!chat.partnerUserId) {
       setError("Calls are only available in direct 1-on-1 chats.");
+      return;
+    }
+    const connected = await checkPartnerConnection();
+    if (!connected) {
+      setNotConnectedModalOpen(true);
       return;
     }
     setError(null);
@@ -1446,6 +1606,11 @@ export function ConversationScreen({
 
   const handleForwardTo = async (member: DirectoryMember) => {
     if (!forwardTarget || forwardBusyId) return;
+    if (!connectedIds.has(member.user_id)) {
+      setForwardTarget(null);
+      setNotConnectedModalOpen(true);
+      return;
+    }
     setForwardBusyId(member.user_id);
     try {
       const cid = await getOrCreateDirectConversation(member.user_id);
@@ -1642,6 +1807,14 @@ export function ConversationScreen({
   const handleSend = async () => {
     const trimmed = draft.trim();
     if ((!trimmed && !pendingFile) || sending) return;
+
+    // Verify connection status right before sending
+    const connected = await checkPartnerConnection();
+    if (!connected) {
+      setNotConnectedModalOpen(true);
+      return;
+    }
+
     setSending(true);
     setError(null);
     try {
@@ -1771,7 +1944,7 @@ export function ConversationScreen({
             aria-label={`Voice call ${chat.partnerName}`}
             title="Voice call"
             disabled={isInCall}
-            onClick={() => handleStartCall("audio")}
+            onClick={() => void handleStartCall("audio")}
           >
             <CallSvgIcon kind="phone" />
           </button>
@@ -1781,7 +1954,7 @@ export function ConversationScreen({
             aria-label={`Video call ${chat.partnerName}`}
             title="Video call"
             disabled={isInCall}
-            onClick={() => handleStartCall("video")}
+            onClick={() => void handleStartCall("video")}
           >
             <CallSvgIcon kind="video" />
           </button>
@@ -2154,6 +2327,42 @@ export function ConversationScreen({
           onChange={handleSelectDocument}
         />
 
+        {!isPartnerConnected && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              padding: "8px 10px",
+              marginBottom: "8px",
+              borderRadius: "10px",
+              background: "rgba(216, 188, 131, 0.16)",
+              border: "1px solid rgba(216, 188, 131, 0.4)",
+              fontSize: "0.78rem",
+            }}
+          >
+            <span>
+              You are not connected with {chat.partnerName.split(" ")[0]}.
+            </span>
+            <button
+              type="button"
+              onClick={viewProfile}
+              style={{
+                border: 0,
+                background: "transparent",
+                color: "inherit",
+                fontWeight: 700,
+                textDecoration: "underline",
+                cursor: "pointer",
+                flexShrink: 0,
+              }}
+            >
+              Connect
+            </button>
+          </div>
+        )}
+
         {replyTo && (
           <div
             style={{
@@ -2324,6 +2533,38 @@ export function ConversationScreen({
           </button>
         </div>
       </div>
+
+      {notConnectedModalOpen && (
+        <Dialog
+          title="You are not connected"
+          onClose={() => setNotConnectedModalOpen(false)}
+        >
+          <p className="msg-panel-note">
+            You are not connected with <strong>{chat.partnerName}</strong>. Your
+            previous chat history is still here, but you need to connect again
+            before sending new messages or starting a call.
+          </p>
+          <div className="msg-dialog-actions">
+            <button
+              type="button"
+              className="msg-secondary"
+              onClick={() => setNotConnectedModalOpen(false)}
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              className="msg-primary"
+              onClick={() => {
+                setNotConnectedModalOpen(false);
+                viewProfile();
+              }}
+            >
+              View Profile
+            </button>
+          </div>
+        </Dialog>
+      )}
 
       {emojiOpen && (
         <Dialog
@@ -2505,28 +2746,33 @@ export function ConversationScreen({
           onClose={() => setForwardTarget(null)}
         >
           <div className="msg-recipient-list">
-            {forwardDirectory.map((member) => (
-              <button
-                key={member.user_id}
-                disabled={forwardBusyId === member.user_id}
-                onClick={() => void handleForwardTo(member)}
-              >
-                <LiveAvatar
-                  name={member.full_name}
-                  image={member.avatar_url}
-                  small
-                />
-                <span>
-                  <strong>{member.full_name}</strong>
-                  <small>
-                    {member.company || member.city || "MSGI Alumni"}
-                  </small>
-                </span>
-                <ChatIcon name="forward" size={17} />
-              </button>
-            ))}
-            {forwardDirectory.length === 0 && (
-              <p className="msg-panel-note">Loading alumni list…</p>
+            {forwardDirectory
+              .filter((m) => connectedIds.has(m.user_id))
+              .map((member) => (
+                <button
+                  key={member.user_id}
+                  disabled={forwardBusyId === member.user_id}
+                  onClick={() => void handleForwardTo(member)}
+                >
+                  <LiveAvatar
+                    name={member.full_name}
+                    image={member.avatar_url}
+                    small
+                  />
+                  <span>
+                    <strong>{member.full_name}</strong>
+                    <small>
+                      {member.company || member.city || "MSGI Alumni"}
+                    </small>
+                  </span>
+                  <ChatIcon name="forward" size={17} />
+                </button>
+              ))}
+            {forwardDirectory.filter((m) => connectedIds.has(m.user_id))
+              .length === 0 && (
+              <p className="msg-panel-note">
+                No connected alumni available to forward to.
+              </p>
             )}
           </div>
         </Dialog>

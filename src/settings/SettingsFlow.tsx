@@ -1,7 +1,21 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentType } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentType,
+} from "react";
 import "./settings.css";
 import { Avatar, Icon, VerifyBadge } from "../ui/chrome";
-import { AccountScreen, BlockedScreen, PrivacyScreen, SecurityScreen, ShareScreen } from "./AccountScreens";
+import {
+  AccountScreen,
+  BlockedScreen,
+  PrivacyScreen,
+  SecurityScreen,
+  ShareScreen,
+} from "./AccountScreens";
 import {
   AppearanceScreen,
   CommunityScreen,
@@ -32,8 +46,22 @@ import {
   type ToastTone,
 } from "./ui";
 
+export type SettingsPasswordContextValue = {
+  hasPassword: boolean;
+  onPasswordAssigned?: () => void;
+};
+
+const SettingsPasswordContext = createContext<SettingsPasswordContextValue>({
+  hasPassword: true,
+});
+
+export function useSettingsPassword() {
+  return useContext(SettingsPasswordContext);
+}
+
 function MainSettings() {
   const { settings, t, navigate, logout, locale } = useSettings();
+  const { hasPassword } = useSettingsPassword();
   const [confirmLogout, setConfirmLogout] = useState(false);
   const now = useNow();
   const { account, notifications, privacy, security, storage } = settings;
@@ -42,7 +70,9 @@ function MainSettings() {
     : isWithinQuietHours(notifications.quietHours, now)
       ? t("notifications.value.quiet")
       : t("notifications.value.on");
-  const storageUsed = storage.cacheBytes + storage.media.reduce((sum, item) => sum + item.bytes, 0);
+  const storageUsed =
+    storage.cacheBytes +
+    storage.media.reduce((sum, item) => sum + item.bytes, 0);
 
   return (
     <SettingsPage title={t("settings.title")}>
@@ -51,11 +81,19 @@ function MainSettings() {
         className="glass-panel set-account-card"
         onClick={() => navigate("account")}
       >
-        <Avatar person={{ name: account.fullName, role: account.role, image: account.avatar }} size="lg" />
+        <Avatar
+          person={{
+            name: account.fullName,
+            role: account.role,
+            image: account.avatar,
+          }}
+          size="lg"
+        />
         <span className="set-account-card__text">
           <b>{account.fullName}</b>
           <span>
-            {account.department} · {t("account.classOf", { year: account.graduationYear })}
+            {account.department} ·{" "}
+            {t("account.classOf", { year: account.graduationYear })}
           </span>
           {account.verified && <VerifyBadge label={t("account.alumni")} />}
           <small>{t("settings.manageAccount")}</small>
@@ -117,7 +155,13 @@ function MainSettings() {
           icon="lock"
           title={t("security.title")}
           description={t("security.row")}
-          value={security.twoFactor ? t("security.value.on") : t("security.value.off")}
+          value={
+            !hasPassword
+              ? "Assign password"
+              : security.twoFactor
+                ? t("security.value.on")
+                : t("security.value.off")
+          }
           onClick={() => navigate("security")}
         />
         <NavRow
@@ -150,12 +194,18 @@ function MainSettings() {
       </Section>
 
       <div className="glass-panel set-group set-logout-group">
-        <button type="button" className="set-logout" onClick={() => setConfirmLogout(true)}>
+        <button
+          type="button"
+          className="set-logout"
+          onClick={() => setConfirmLogout(true)}
+        >
           <Icon name="logout" size={18} />
           {t("logout.action")}
         </button>
       </div>
-      <p className="set-version">{t("settings.version", { version: APP_VERSION })}</p>
+      <p className="set-version">
+        {t("settings.version", { version: APP_VERSION })}
+      </p>
       <p className="set-footnote">{t("settings.localNote")}</p>
 
       {confirmLogout && (
@@ -193,15 +243,28 @@ const screens: Record<SettingsRoute, ComponentType> = {
   about: AboutScreen,
 };
 
-export type SettingsFlowProps = Omit<SettingsContextValue, "notify" | "sheetHost"> & {
+export type SettingsFlowProps = Omit<
+  SettingsContextValue,
+  "notify" | "sheetHost"
+> & {
   route: SettingsRoute;
   depth: number;
+  hasPassword?: boolean;
+  onPasswordAssigned?: () => void;
 };
 
-export default function SettingsFlow({ route, depth, ...context }: SettingsFlowProps) {
-  const [toast, setToast] = useState<{ id: number; message: string; tone: ToastTone } | null>(
-    null,
-  );
+export default function SettingsFlow({
+  route,
+  depth,
+  hasPassword = true,
+  onPasswordAssigned,
+  ...context
+}: SettingsFlowProps) {
+  const [toast, setToast] = useState<{
+    id: number;
+    message: string;
+    tone: ToastTone;
+  } | null>(null);
   const notify = useCallback(
     (message: string, tone: ToastTone = "success") =>
       setToast({ id: Date.now(), message, tone }),
@@ -213,22 +276,40 @@ export default function SettingsFlow({ route, depth, ...context }: SettingsFlowP
     return () => window.clearTimeout(timer);
   }, [toast]);
   const [sheetHost, setSheetHost] = useState<HTMLDivElement | null>(null);
-  const value = useMemo(() => ({ ...context, notify, sheetHost }), [context, notify, sheetHost]);
+  const value = useMemo(
+    () => ({ ...context, notify, sheetHost }),
+    [context, notify, sheetHost],
+  );
+  const passwordValue = useMemo(
+    () => ({ hasPassword, onPasswordAssigned }),
+    [hasPassword, onPasswordAssigned],
+  );
   const Screen = screens[route];
   return (
-    <SettingsContext.Provider value={value}>
-      <Screen key={`${route}-${depth}`} />
-      <div ref={setSheetHost} className="set-sheet-host" />
-      {toast && (
-        <div
-          key={toast.id}
-          className={`set-toast set-toast--${toast.tone}`}
-          role={toast.tone === "error" ? "alert" : "status"}
-        >
-          <Icon name={toast.tone === "error" ? "alert" : toast.tone === "info" ? "info" : "check"} size={16} />
-          {toast.message}
-        </div>
-      )}
-    </SettingsContext.Provider>
+    <SettingsPasswordContext.Provider value={passwordValue}>
+      <SettingsContext.Provider value={value}>
+        <Screen key={`${route}-${depth}`} />
+        <div ref={setSheetHost} className="set-sheet-host" />
+        {toast && (
+          <div
+            key={toast.id}
+            className={`set-toast set-toast--${toast.tone}`}
+            role={toast.tone === "error" ? "alert" : "status"}
+          >
+            <Icon
+              name={
+                toast.tone === "error"
+                  ? "alert"
+                  : toast.tone === "info"
+                    ? "info"
+                    : "check"
+              }
+              size={16}
+            />
+            {toast.message}
+          </div>
+        )}
+      </SettingsContext.Provider>
+    </SettingsPasswordContext.Provider>
   );
 }

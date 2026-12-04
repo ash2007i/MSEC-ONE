@@ -15,6 +15,7 @@ import { App as CapacitorApp } from "@capacitor/app";
 import feedNavLogo from "./assets/msgi-feed-nav.png";
 import { AuthFlow } from "./auth/AuthFlow";
 import { Walkthrough } from "./auth/Walkthrough";
+import { AssignPasswordModal } from "./auth/AssignPasswordModal";
 import { requireVerified, type MembershipSession } from "./auth/model";
 import { CommunityFeed } from "./feed/CommunityFeed";
 import { ForgotPassword } from "./network/ForgotPassword";
@@ -90,6 +91,7 @@ import {
   subscribeToNotifications,
 } from "./backend/notifications";
 import { parsePasswordRecoveryUrl } from "./backend/passwordReset";
+import { userHasPassword } from "./backend/passwordStatus";
 import {
   SUPABASE_RECOVERY_SESSION_TOKEN,
   numericIdToUuid,
@@ -406,15 +408,45 @@ function loadLeafletApi(): Promise<any> {
   return leafletPromise;
 }
 
-const directoryInstitutions = [
-  ["MSEC", "Meenakshi Sundararajan Engineering College (MSEC)"],
-  ["MSSM", "Meenakshi Sundararajan School of Management (MSSM)"],
-  ["MCW", "Meenakshi College for Women (MCW)"],
-] as const;
+const CURRENT_YEAR = Math.max(new Date().getFullYear(), 2026);
+
+type DirectoryInstitution = {
+  code: string;
+  name: string;
+  startYear: number;
+  endYear: number;
+};
+
+const directoryInstitutions: DirectoryInstitution[] = [
+  {
+    code: "MCW",
+    name: "Meenakshi College for Women (MCW)",
+    startYear: 1975,
+    endYear: CURRENT_YEAR,
+  },
+  {
+    code: "MSSM",
+    name: "Meenakshi Sundararajan School of Management (MSSM)",
+    startYear: 2001,
+    endYear: CURRENT_YEAR,
+  },
+  {
+    code: "MSEC",
+    name: "Meenakshi Sundararajan Engineering College (MSEC)",
+    startYear: 2005,
+    endYear: CURRENT_YEAR,
+  },
+  {
+    code: "IIET",
+    name: "Indian Institute of Engineering Technology (IIET)",
+    startYear: 1947,
+    endYear: 2001,
+  },
+];
 
 const graduationYears = Array.from(
-  { length: new Date().getFullYear() - 2000 + 1 },
-  (_, index) => String(2000 + index),
+  { length: CURRENT_YEAR - 1975 + 1 },
+  (_, index) => String(1975 + index),
 );
 
 function BottomNav({
@@ -875,6 +907,27 @@ function DirectoryScreen({
   const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [location, setLocation] = useState<LocationSelection | null>(null);
 
+  const availableInstitutions = useMemo(() => {
+    if (!graduationYear) return directoryInstitutions;
+    const yearNum = Number(graduationYear);
+    return directoryInstitutions.filter(
+      (inst) => yearNum >= inst.startYear && yearNum <= inst.endYear,
+    );
+  }, [graduationYear]);
+
+  const handleGraduationYearChange = (nextYear: string) => {
+    setGraduationYear(nextYear);
+    if (!nextYear || !institution) return;
+    const yearNum = Number(nextYear);
+    const stillValid = directoryInstitutions.some(
+      (inst) =>
+        inst.code === institution &&
+        yearNum >= inst.startYear &&
+        yearNum <= inst.endYear,
+    );
+    if (!stillValid) setInstitution("");
+  };
+
   const filtered = useMemo(
     () =>
       directoryPeople.filter((p) => {
@@ -1019,7 +1072,7 @@ function DirectoryScreen({
                     {person.verified ? "Verified member" : "Active member"}
                   </span>
                   <button onClick={() => openPerson(person.userId)}>
-                    <Icon name="message" size={16} /> View &amp; Message
+                    <Icon name="user" size={16} /> View profile
                   </button>
                 </div>
               </article>
@@ -1073,7 +1126,9 @@ function DirectoryScreen({
               Graduation year
               <select
                 value={graduationYear}
-                onChange={(event) => setGraduationYear(event.target.value)}
+                onChange={(event) =>
+                  handleGraduationYearChange(event.target.value)
+                }
               >
                 <option value="">All graduation years</option>
                 {graduationYears.map((year) => (
@@ -1090,9 +1145,9 @@ function DirectoryScreen({
                 onChange={(event) => setInstitution(event.target.value)}
               >
                 <option value="">All institutions</option>
-                {directoryInstitutions.map(([code, name]) => (
-                  <option key={code} value={code}>
-                    {name}
+                {availableInstitutions.map((inst) => (
+                  <option key={inst.code} value={inst.code}>
+                    {inst.name}
                   </option>
                 ))}
               </select>
@@ -1231,6 +1286,27 @@ function createGoogleAvatarPin(
   return overlay;
 }
 
+const MAP_MAJOR_CITIES = [
+  "Chennai",
+  "Bengaluru",
+  "Hyderabad",
+  "Mumbai",
+  "Delhi NCR",
+  "Pune",
+  "Coimbatore",
+  "Madurai",
+  "Tiruchirappalli",
+  "Kochi",
+  "Kolkata",
+  "Ahmedabad",
+  "Salem",
+  "Vellore",
+  "Singapore",
+  "Dubai",
+  "London",
+  "New York",
+];
+
 function MapScreen({
   openPerson,
   profile,
@@ -1262,6 +1338,7 @@ function MapScreen({
   const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [maxDistanceKm, setMaxDistanceKm] = useState<string>("");
   const [cityFilter, setCityFilter] = useState<string>("");
+  const [customCityFilter, setCustomCityFilter] = useState<string>("");
   const [engine, setEngine] = useState<"google" | "leaflet" | "loading">(
     "loading",
   );
@@ -1280,20 +1357,27 @@ function MapScreen({
     };
   }, []);
 
-  const availableCities = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          markers
-            .map((m) => (m.city || m.locationLabel || "").trim())
-            .filter(Boolean),
-        ),
-      ).sort(),
-    [markers],
-  );
+  const availableCities = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const city of MAP_MAJOR_CITIES) {
+      map.set(city.toLowerCase(), city);
+    }
+    for (const m of markers) {
+      const label = (m.city || m.locationLabel || "").trim();
+      if (label && !map.has(label.toLowerCase())) {
+        map.set(label.toLowerCase(), label);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+  }, [markers]);
+
+  const effectiveCityFilter =
+    cityFilter === "__other__" ? customCityFilter.trim() : cityFilter;
 
   const activeFilterCount =
-    (verifiedOnly ? 1 : 0) + (maxDistanceKm ? 1 : 0) + (cityFilter ? 1 : 0);
+    (verifiedOnly ? 1 : 0) +
+    (maxDistanceKm ? 1 : 0) +
+    (effectiveCityFilter ? 1 : 0);
 
   const filteredMarkers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1301,10 +1385,10 @@ function MapScreen({
     return markers.filter((m) => {
       if (verifiedOnly && !m.isVerified) return false;
       if (
-        cityFilter &&
+        effectiveCityFilter &&
         !(m.city || m.locationLabel || "")
           .toLowerCase()
-          .includes(cityFilter.toLowerCase())
+          .includes(effectiveCityFilter.toLowerCase())
       ) {
         return false;
       }
@@ -1320,7 +1404,7 @@ function MapScreen({
         .toLowerCase()
         .includes(q);
     });
-  }, [markers, search, verifiedOnly, cityFilter, maxDistanceKm]);
+  }, [markers, search, verifiedOnly, effectiveCityFilter, maxDistanceKm]);
 
   const selected = selectedId
     ? (filteredMarkers.find((m) => m.userId === selectedId) ?? null)
@@ -1864,7 +1948,11 @@ function MapScreen({
               City / Area
               <select
                 value={cityFilter}
-                onChange={(e) => setCityFilter(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCityFilter(val);
+                  if (val !== "__other__") setCustomCityFilter("");
+                }}
               >
                 <option value="">All cities</option>
                 {availableCities.map((city) => (
@@ -1872,8 +1960,22 @@ function MapScreen({
                     {city}
                   </option>
                 ))}
+                <option value="__other__">Other (enter city / area)</option>
               </select>
             </label>
+
+            {cityFilter === "__other__" && (
+              <label>
+                Enter city or area name
+                <input
+                  type="text"
+                  value={customCityFilter}
+                  onChange={(e) => setCustomCityFilter(e.target.value)}
+                  placeholder="e.g. Adyar, Hosur, Tirunelveli"
+                  autoFocus
+                />
+              </label>
+            )}
 
             <label>
               Distance radius
@@ -1951,11 +2053,13 @@ function MapScreen({
 
 function InboxScreen({
   openChat,
+  openPerson,
   onUnreadTotalChange,
   profile,
   onProfile,
 }: {
   openChat: (chat: ActiveChatTarget) => void;
+  openPerson: (userId: string) => void;
   onUnreadTotalChange: (total: number) => void;
   profile: AvatarPerson;
   onProfile: () => void;
@@ -2181,6 +2285,7 @@ function PersonProfile({
   onBack,
   onSendConnection,
   onAcceptConnection,
+  onRemoveConnection,
   onMessageUser,
 }: {
   userId: string;
@@ -2191,6 +2296,7 @@ function PersonProfile({
   onBack: () => void;
   onSendConnection: (targetUserId: string) => Promise<void>;
   onAcceptConnection: (requestId: string) => Promise<void>;
+  onRemoveConnection: (requestId: string) => Promise<void>;
   onMessageUser: (userId: string) => Promise<void>;
 }) {
   const cached = directoryPeople.find((x) => x.userId === userId) ?? null;
@@ -2198,9 +2304,11 @@ function PersonProfile({
   const [loading, setLoading] = useState(!cached);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   useEffect(() => {
     setActionMsg(null);
+    setConfirmRemove(false);
     if (cached) {
       setLoaded(cached);
       setLoading(false);
@@ -2282,8 +2390,9 @@ function PersonProfile({
   const sharedLinks = getSharedSocialLinks(socialLinks);
 
   const handleConnectAction = async () => {
-    if (busy) return;
-    if (relation.state === "connected" || relation.state === "requested") {
+    if (busy || relation.state === "requested") return;
+    if (relation.state === "connected") {
+      setConfirmRemove(true);
       return;
     }
     setBusy(true);
@@ -2291,7 +2400,7 @@ function PersonProfile({
     try {
       if (relation.state === "incoming" && relation.request) {
         await onAcceptConnection(relation.request.id);
-        setActionMsg("You are now connected.");
+        setActionMsg("Connection accepted. You can now message each other.");
       } else {
         await onSendConnection(p.userId);
         setActionMsg("Connection request sent.");
@@ -2303,8 +2412,25 @@ function PersonProfile({
     }
   };
 
+  const handleConfirmRemove = async () => {
+    if (busy || !relation.request) return;
+    setBusy(true);
+    setActionMsg(null);
+    try {
+      await onRemoveConnection(relation.request.id);
+      setConfirmRemove(false);
+      setActionMsg(
+        "Connection removed. Past chats remain saved in your inbox.",
+      );
+    } catch (err) {
+      setActionMsg(extractErrorMessage(err, "Could not remove connection."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleMessage = async () => {
-    if (busy) return;
+    if (busy || relation.state !== "connected") return;
     setBusy(true);
     setActionMsg(null);
     try {
@@ -2315,9 +2441,6 @@ function PersonProfile({
       setBusy(false);
     }
   };
-
-  const isConnectedOrRequested =
-    relation.state === "connected" || relation.state === "requested";
 
   return (
     <div className="screen person-profile">
@@ -2339,47 +2462,77 @@ function PersonProfile({
             {p.city}
             {p.institution ? ` · ${p.institution}` : ""}
           </small>
+
           {relation.state !== "self" && (
             <div className="person-card__actions">
-              <button
-                type="button"
-                className={isConnectedOrRequested ? "connected" : ""}
-                disabled={busy || isConnectedOrRequested}
-                onClick={() => void handleConnectAction()}
-              >
-                {relation.state === "connected" ? (
-                  <>
-                    <Icon name="check" size={15} />
-                    Connected
-                  </>
-                ) : relation.state === "requested" ? (
-                  <>
-                    <Icon name="check" size={15} />
-                    Requested
-                  </>
-                ) : relation.state === "incoming" ? (
-                  <>
-                    <Icon name="check" size={15} />
-                    Accept
-                  </>
-                ) : (
-                  "Connect"
-                )}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleMessage()}
-              >
-                <Icon name="message" size={15} />
-                Message
-              </button>
+              {relation.state === "connected" ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleMessage()}
+                  >
+                    <Icon name="message" size={15} />
+                    Message
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleConnectAction()}
+                    style={{
+                      background: "rgba(220, 38, 38, 0.14)",
+                      border: "1px solid rgba(248, 113, 113, 0.45)",
+                      color: "#fca5a5",
+                    }}
+                  >
+                    <Icon name="close" size={14} />
+                    Remove connection
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className={relation.state === "requested" ? "connected" : ""}
+                  disabled={busy || relation.state === "requested"}
+                  onClick={() => void handleConnectAction()}
+                  style={{ flex: 1 }}
+                >
+                  {relation.state === "requested" ? (
+                    <>
+                      <Icon name="check" size={15} />
+                      Request sent
+                    </>
+                  ) : relation.state === "incoming" ? (
+                    <>
+                      <Icon name="check" size={15} />
+                      Accept connection
+                    </>
+                  ) : (
+                    "Connect"
+                  )}
+                </button>
+              )}
             </div>
           )}
+
+          {relation.state !== "self" && relation.state !== "connected" && (
+            <p
+              style={{
+                marginTop: "8px",
+                fontSize: "0.78rem",
+                color: "var(--muted)",
+              }}
+            >
+              {relation.state === "incoming"
+                ? "Accept this connection request to start messaging."
+                : "Connect to unlock direct messaging."}
+            </p>
+          )}
+
           {actionMsg && (
             <p
               style={{
-                marginTop: "10px",
+                marginTop: "8px",
                 fontSize: "0.84rem",
                 color: "var(--muted)",
               }}
@@ -2389,6 +2542,7 @@ function PersonProfile({
           )}
         </div>
       </div>
+
       <div className="content person-details">
         <section>
           <p className="eyebrow">ABOUT</p>
@@ -2459,6 +2613,68 @@ function PersonProfile({
           </div>
         </section>
       </div>
+
+      {confirmRemove && (
+        <div
+          className="sheet-backdrop"
+          onClick={() => !busy && setConfirmRemove(false)}
+        >
+          <section
+            className="bottom-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Remove ${p.name} from connections`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sheet-handle" />
+            <div className="sheet-head">
+              <div>
+                <p className="eyebrow">REMOVE CONNECTION</p>
+                <h2>Disconnect from {p.name}?</h2>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmRemove(false)}
+                aria-label="Cancel"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+            <p
+              style={{
+                margin: "0 0 18px",
+                fontSize: "0.88rem",
+                color: "var(--muted)",
+                lineHeight: 1.5,
+              }}
+            >
+              Your existing chat history will stay in your Inbox, but neither of
+              you will be able to send new messages until you connect again.
+            </p>
+            <div style={{ display: "grid", gap: "10px" }}>
+              <button
+                type="button"
+                className="primary-button"
+                disabled={busy}
+                onClick={() => void handleConfirmRemove()}
+                style={{ background: "#dc2626" }}
+              >
+                {busy ? "Removing…" : "Remove connection"}
+              </button>
+              <button
+                type="button"
+                className="google-auth-button"
+                style={{ marginTop: 0 }}
+                disabled={busy}
+                onClick={() => setConfirmRemove(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
@@ -3427,6 +3643,8 @@ export default function App({
   );
   const currentAlumniId: AlumniId = account.id;
   const [signedIn, setSignedIn] = useState(() => Boolean(cachedInitial));
+  const [passwordAssignedLocally, setPasswordAssignedLocally] = useState(false);
+  const [assignPassDismissed, setAssignPassDismissed] = useState(false);
   const [walkthroughDone, setWalkthroughDone] = useState<boolean>(() => {
     try {
       return localStorage.getItem("msgi_walkthrough_done") === "1";
@@ -3521,6 +3739,14 @@ export default function App({
   const resolvedTheme = resolveTheme(appearance.theme, systemTheme === "dark");
   const liveHeadline = authProfile?.headline?.trim() || defaultHeadline;
 
+  const hasPassword = passwordAssignedLocally || userHasPassword(authUser);
+  const showAssignPasswordPrompt =
+    signedIn &&
+    !authBootLoading &&
+    Boolean(authUser) &&
+    !hasPassword &&
+    !assignPassDismissed;
+
   const mainProfile: AvatarPerson = {
     name: settings.account.fullName,
     role: settings.account.role,
@@ -3569,6 +3795,12 @@ export default function App({
     const timer = window.setTimeout(() => setRsvpNotice(null), 4000);
     return () => window.clearTimeout(timer);
   }, [rsvpNotice]);
+
+  useEffect(() => {
+    if (!liveAlertBanner) return;
+    const timer = window.setTimeout(() => setLiveAlertBanner(null), 4200);
+    return () => window.clearTimeout(timer);
+  }, [liveAlertBanner]);
 
   // Hydrate live profile into settings.account and keep real session city synced
   useEffect(() => {
@@ -3633,35 +3865,111 @@ export default function App({
   const directoryPeopleRef = useRef(directoryPeople);
   directoryPeopleRef.current = directoryPeople;
 
+  // Load live Directory, Departments, Events, Opportunities, Mentorship Requests, Map Markers & Inbox Unread Count
+  const loadDirectoryData = useCallback(async () => {
+    setDirectoryLoading(true);
+    setDirectoryError(null);
+    try {
+      const [rows, depts] = await Promise.all([
+        listAlumniDirectory(),
+        getDepartments(),
+      ]);
+      setDirectoryPeople(rows.map(mapProfileToDirectoryPerson));
+      setDepartments(depts);
+    } catch (err) {
+      setDirectoryError(
+        extractErrorMessage(err, "Could not load alumni directory."),
+      );
+    } finally {
+      setDirectoryLoading(false);
+      setDirectoryLoaded(true);
+    }
+  }, []);
+
+  const loadMapMarkers = useCallback(async (center?: Coordinates) => {
+    try {
+      const list = await getAlumniMapMarkers(center);
+      setMapMarkers(list);
+    } catch (err) {
+      console.error("Failed to fetch map markers:", err);
+    }
+  }, []);
+
+  const loadEventsAndOpportunities = useCallback(async () => {
+    try {
+      const [evList, oppList, myRegs] = await Promise.all([
+        getEvents(false),
+        getOpportunities(),
+        getMyEventRegistrations().catch(() => []),
+      ]);
+      setEvents(evList);
+      setOpportunities(oppList);
+      setRegisteredEventIds(new Set(myRegs.map((r) => r.event_id)));
+    } catch (err) {
+      console.error("Failed to fetch events/opportunities:", err);
+    }
+  }, []);
+
+  const loadMentorshipRequests = useCallback(async () => {
+    try {
+      const list = await getMyMentorshipRequests();
+      setMentorshipRequests(list);
+    } catch (err) {
+      console.error("Failed to fetch connection requests:", err);
+    }
+  }, []);
+
   useEffect(() => {
     if (!signedIn || !authUser?.id) return;
 
     let removeNotifListener: (() => void) | null = null;
-    void initDeviceNotifications(async (conversationId) => {
-      try {
-        const inbox = await getInboxConversations();
-        const found = inbox.find((i) => i.conversation.id === conversationId);
-        if (found) {
-          const other =
-            found.members.find((m) => m.user_id !== authUser.id) ??
-            found.members[0] ??
-            null;
-          openChat({
-            conversationId,
-            partnerUserId: other?.user_id ?? null,
-            partnerName: other?.full_name?.trim() || "MSGI Member",
-            partnerAvatar: other?.avatar_url ?? null,
-            partnerHeadline: other?.headline?.trim() || "MSGI alumni",
-          });
-        } else {
+    void initDeviceNotifications(
+      async (conversationId) => {
+        try {
+          const inbox = await getInboxConversations();
+          const found = inbox.find((i) => i.conversation.id === conversationId);
+          if (found) {
+            const other =
+              found.members.find((m) => m.user_id !== authUser.id) ??
+              found.members[0] ??
+              null;
+            openChat({
+              conversationId,
+              partnerUserId: other?.user_id ?? null,
+              partnerName: other?.full_name?.trim() || "MSGI Member",
+              partnerAvatar: other?.avatar_url ?? null,
+              partnerHeadline: other?.headline?.trim() || "MSGI alumni",
+            });
+          } else {
+            setOverlay("none");
+            setScreen("inbox");
+          }
+        } catch {
           setOverlay("none");
           setScreen("inbox");
         }
-      } catch {
-        setOverlay("none");
-        setScreen("inbox");
-      }
-    }).then((cleanup) => {
+      },
+      (targetType, targetId) => {
+        if (targetType === "feed" && targetId) {
+          setFeedTarget(targetId);
+          setScreen("feed");
+          setOverlay("none");
+        } else if (
+          (targetType === "event" || targetType === "opportunity") &&
+          targetId
+        ) {
+          setEventTarget({ type: targetType, id: targetId });
+          void loadEventsAndOpportunities();
+          setOverlay("events");
+        } else if (targetType === "profile" && targetId.includes("-")) {
+          setSelectedPersonUserId(targetId);
+          setOverlay("person");
+          void loadMentorshipRequests();
+        } else {
+          setOverlay("notifications");
+        }
+      },
+    ).then((cleanup) => {
       removeNotifListener = cleanup;
     });
 
@@ -3728,61 +4036,12 @@ export default function App({
       removeNotifListener?.();
       void supabase.removeChannel(msgChannel);
     };
-  }, [signedIn, authUser?.id]);
-
-  // Load live Directory, Departments, Events, Opportunities, Mentorship Requests, Map Markers & Inbox Unread Count
-  const loadDirectoryData = useCallback(async () => {
-    setDirectoryLoading(true);
-    setDirectoryError(null);
-    try {
-      const [rows, depts] = await Promise.all([
-        listAlumniDirectory(),
-        getDepartments(),
-      ]);
-      setDirectoryPeople(rows.map(mapProfileToDirectoryPerson));
-      setDepartments(depts);
-    } catch (err) {
-      setDirectoryError(
-        extractErrorMessage(err, "Could not load alumni directory."),
-      );
-    } finally {
-      setDirectoryLoading(false);
-      setDirectoryLoaded(true);
-    }
-  }, []);
-
-  const loadMapMarkers = useCallback(async (center?: Coordinates) => {
-    try {
-      const list = await getAlumniMapMarkers(center);
-      setMapMarkers(list);
-    } catch (err) {
-      console.error("Failed to fetch map markers:", err);
-    }
-  }, []);
-
-  const loadEventsAndOpportunities = useCallback(async () => {
-    try {
-      const [evList, oppList, myRegs] = await Promise.all([
-        getEvents(false),
-        getOpportunities(),
-        getMyEventRegistrations().catch(() => []),
-      ]);
-      setEvents(evList);
-      setOpportunities(oppList);
-      setRegisteredEventIds(new Set(myRegs.map((r) => r.event_id)));
-    } catch (err) {
-      console.error("Failed to fetch events/opportunities:", err);
-    }
-  }, []);
-
-  const loadMentorshipRequests = useCallback(async () => {
-    try {
-      const list = await getMyMentorshipRequests();
-      setMentorshipRequests(list);
-    } catch (err) {
-      console.error("Failed to fetch connection requests:", err);
-    }
-  }, []);
+  }, [
+    signedIn,
+    authUser?.id,
+    loadEventsAndOpportunities,
+    loadMentorshipRequests,
+  ]);
 
   useEffect(() => {
     if (!signedIn || !authUser?.id) return;
@@ -3849,7 +4108,6 @@ export default function App({
           title: item.title || "MSGI One",
           body: item.body || "New community activity",
         });
-        window.setTimeout(() => setLiveAlertBanner(null), 4200);
         void showAppNotification({
           title: item.title,
           body: item.body,
@@ -3980,6 +4238,13 @@ export default function App({
 
   const handleAcceptConnection = useCallback(async (requestId: string) => {
     const updated = await updateMentorshipStatus(requestId, "accepted");
+    setMentorshipRequests((prev) =>
+      prev.map((r) => (r.id === updated.id ? updated : r)),
+    );
+  }, []);
+
+  const handleRemoveConnection = useCallback(async (requestId: string) => {
+    const updated = await updateMentorshipStatus(requestId, "cancelled");
     setMentorshipRequests((prev) =>
       prev.map((r) => (r.id === updated.id ? updated : r)),
     );
@@ -4118,6 +4383,10 @@ export default function App({
       setRsvpModalEvent(null);
       return;
     }
+    if (showAssignPasswordPrompt) {
+      setAssignPassDismissed(true);
+      return;
+    }
     if (!signedIn || resetLink.requested) {
       if (accessPage !== "login") {
         returnToLogin();
@@ -4234,6 +4503,7 @@ export default function App({
       // Ignore storage errors
     }
     setWalkthroughDone(true);
+    setAssignPassDismissed(false);
     setAccount(session.account);
     setSettings(withCurrentSession(loadSettings(session.account), true));
     setAuthNotice(null);
@@ -4262,6 +4532,9 @@ export default function App({
       },
     }));
     setSignedIn(false);
+    setPasswordAssignedLocally(false);
+    setAssignPassDismissed(false);
+    setLiveAlertBanner(null);
     setScreen("home");
     setOverlay("none");
     setSettingsStack([]);
@@ -4507,6 +4780,8 @@ export default function App({
             setOverlay("none");
             setSettingsStack([]);
           }}
+          hasPassword={hasPassword}
+          onPasswordAssigned={() => setPasswordAssignedLocally(true)}
         />
       </Suspense>
     );
@@ -4536,6 +4811,7 @@ export default function App({
         onBack={() => setOverlay("none")}
         onSendConnection={handleSendConnection}
         onAcceptConnection={handleAcceptConnection}
+        onRemoveConnection={handleRemoveConnection}
         onMessageUser={handleMessageUser}
       />
     );
@@ -4636,6 +4912,7 @@ export default function App({
     content = (
       <InboxScreen
         openChat={openChat}
+        openPerson={openPerson}
         onUnreadTotalChange={setInboxUnread}
         profile={mainProfile}
         onProfile={() => setScreen("profile")}
@@ -4678,6 +4955,16 @@ export default function App({
                 account={settings.account}
                 onClose={() => setRsvpModalEvent(null)}
                 onSubmit={handleConfirmEventRsvp}
+              />
+            )}
+            {showAssignPasswordPrompt && (
+              <AssignPasswordModal
+                onComplete={() => {
+                  setPasswordAssignedLocally(true);
+                  setAssignPassDismissed(true);
+                  void refreshProfile();
+                }}
+                onSkip={() => setAssignPassDismissed(true)}
               />
             )}
             {overlay === "none" &&

@@ -129,6 +129,25 @@ export async function getOpportunities(filters?: {
   return (data ?? []) as Opportunity[];
 }
 
+function toReadableError(error: unknown, fallback: string): Error {
+  if (error instanceof Error) return error;
+  if (typeof error === 'object' && error !== null) {
+    const e = error as {
+      message?: string;
+      details?: string;
+      hint?: string;
+      code?: string;
+    };
+    const parts = [e.message, e.details, e.hint].filter(Boolean);
+    if (parts.length > 0) {
+      return new Error(
+        e.code ? `${parts.join(' — ')} (${e.code})` : parts.join(' — '),
+      );
+    }
+  }
+  return new Error(fallback);
+}
+
 export async function createOpportunity(input: {
   title: string;
   description: string;
@@ -149,18 +168,63 @@ export async function createOpportunity(input: {
 }): Promise<Opportunity> {
   const user = await requireAuthenticatedUser();
 
+  const fullPayload = {
+    author_id: user.id,
+    title: input.title,
+    description: input.description,
+    opportunity_type: input.opportunity_type,
+    company_name: input.company_name ?? null,
+    location: input.location ?? null,
+    work_mode: input.work_mode ?? null,
+    application_url: input.application_url ?? null,
+    salary_min: input.salary_min ?? null,
+    salary_max: input.salary_max ?? null,
+    deadline: input.deadline ?? null,
+    cover_image_url: input.cover_image_url ?? null,
+    ctc_range: input.ctc_range ?? null,
+    compensation_type: input.compensation_type ?? null,
+    stipend_amount: input.stipend_amount ?? null,
+    expected_skills: input.expected_skills ?? null,
+    experience_required: input.experience_required ?? null,
+    status: 'published',
+  };
+
   const { data, error } = await supabase
     .from('opportunities')
-    .insert({
-      author_id: user.id,
-      ...input,
-      status: 'published',
-    })
+    .insert(fullPayload)
     .select()
     .single();
 
-  if (error) throw error;
-  return data as Opportunity;
+  if (!error) return data as Opportunity;
+
+  // Fallback if an optional column is missing in an older schema cache
+  if (error.code === 'PGRST204' || error.code === '42703') {
+    const corePayload = {
+      author_id: user.id,
+      title: input.title,
+      description: input.description,
+      opportunity_type: input.opportunity_type,
+      company_name: input.company_name ?? null,
+      location: input.location ?? null,
+      work_mode: input.work_mode ?? null,
+      application_url: input.application_url ?? null,
+      salary_min: input.salary_min ?? null,
+      salary_max: input.salary_max ?? null,
+      deadline: input.deadline ?? null,
+      status: 'published',
+    };
+
+    const retry = await supabase
+      .from('opportunities')
+      .insert(corePayload)
+      .select()
+      .single();
+
+    if (!retry.error) return retry.data as Opportunity;
+    throw toReadableError(retry.error, 'Could not publish opportunity.');
+  }
+
+  throw toReadableError(error, 'Could not publish opportunity.');
 }
 
 export async function applyToOpportunity(input: {

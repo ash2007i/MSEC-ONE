@@ -1263,18 +1263,18 @@
   white-space: nowrap;
 }
 
-/* Modals remain inside the existing mobile canvas, with keyboard focus trapping. */
+/* Modals render via portal above the bottom navigation bar and safe-area inset. */
 .msg-overlay {
   position: fixed;
-  z-index: 60;
+  z-index: 160;
   inset: 0;
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding: 14px;
-  background: rgb(7 22 47 / 32%);
-  -webkit-backdrop-filter: blur(3px);
-  backdrop-filter: blur(3px);
+  padding: 16px 14px calc(22px + env(safe-area-inset-bottom, 0px));
+  background: rgb(7 22 47 / 52%);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
 }
 .msg-dialog {
   width: 100%;

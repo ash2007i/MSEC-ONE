@@ -73,19 +73,38 @@
 }
 .network-notification {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) 32px;
+  grid-template-columns: 44px minmax(0, 1fr) 32px;
   align-items: start;
-  gap: 10px;
-  padding: 16px 12px;
+  gap: 12px;
+  padding: 16px 14px;
   border-inline-start: 3px solid var(--glass-stroke);
 }
 .network-notification.is-unread {
   border-inline-start-color: var(--gold);
 }
+.network-notification__avatar {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 50%;
+}
+.network-notification__avatar .avatar {
+  width: 44px !important;
+  height: 44px !important;
+}
 .network-notification .network-icon-action {
+  width: 32px;
+  height: 32px;
   min-width: 32px;
-  padding: 6px;
-  margin-top: -10px;
+  min-height: 32px;
+  padding: 0;
+  margin-top: 0;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 10px;
 }
 .network-notification__body {
   min-width: 0;
@@ -96,9 +115,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 600;
 }
 .network-read-status {
   display: inline-flex;
@@ -112,10 +132,10 @@
   background: var(--gold);
 }
 .network-notification__body > p {
-  margin-bottom: 8px;
+  margin: 0 0 6px;
   color: var(--text);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 13.5px;
+  line-height: 1.48;
   overflow-wrap: anywhere;
 }
 .network-notification__body strong {
@@ -124,19 +144,24 @@
 }
 .network-notification__body > .network-notification__subject,
 .network-notification time {
+  display: block;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 .network-notification__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
-  margin-top: 8px;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
 }
 .network-notification__actions .set-button {
-  padding-inline: 0;
-  text-align: left;
-  font-size: 11px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  gap: 6px;
+  white-space: nowrap;
 }
 .network-notification-loading {
   display: flex;

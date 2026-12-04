@@ -42,6 +42,7 @@ import {
   type OpportunityDraft,
 } from "./creation/model";
 import { createOpportunity } from "../backend/opportunities";
+import { WriteArticle } from "./WriteArticle";
 
 type FeedFilter = "For You" | "Following";
 
@@ -589,7 +590,6 @@ function LiveFeedPostCard({
   isFollowing,
   followBusy,
   onToggleFollow,
-  matchReasons,
   isUnseen,
   onOpenPost,
   onOpenLightbox,
@@ -603,7 +603,6 @@ function LiveFeedPostCard({
   isFollowing: boolean;
   followBusy: boolean;
   onToggleFollow: (authorId: string) => Promise<void>;
-  matchReasons: string[];
   isUnseen: boolean;
   onOpenPost: (postId: string) => void;
   onOpenLightbox: (
@@ -810,33 +809,6 @@ function LiveFeedPostCard({
           >
             Delete post
           </button>
-        </div>
-      )}
-
-      {matchReasons.length > 0 && (
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            gap: "6px",
-            marginBottom: "6px",
-          }}
-        >
-          {matchReasons.map((reason) => (
-            <span
-              key={reason}
-              style={{
-                fontSize: "0.7rem",
-                fontWeight: 600,
-                padding: "2px 8px",
-                borderRadius: "999px",
-                background: "rgba(216, 188, 131, 0.16)",
-                border: "1px solid rgba(216, 188, 131, 0.35)",
-              }}
-            >
-              Matches {reason}
-            </span>
-          ))}
         </div>
       )}
 
@@ -1385,7 +1357,7 @@ export function CommunityFeed({
   communityPreferences?: CommunitySettings;
   onOpenCommunityPreferences?: () => void;
 }) {
-  const { user, profile: authProfile } = useAuth();
+  const { user, profile: authProfile, academicRecords } = useAuth();
   const [filter, setFilter] = useState<FeedFilter>("For You");
   const [posts, setPosts] = useState<BackendFeedPost[]>([]);
   const [seenSnapshot, setSeenSnapshot] = useState<Set<string>>(() =>
@@ -1704,8 +1676,10 @@ export function CommunityFeed({
         draft.hasEnd && draft.endDate && draft.endTime
           ? zonedInstant(draft.endDate, draft.endTime, localTimezone())
           : null;
+      const isJob = draft.opportunityType === "Job";
+      const isPaidStipend = !isJob && draft.compensation === "Paid";
       const numericStipend =
-        draft.compensation === "Paid" && draft.stipendAmount.trim()
+        isPaidStipend && draft.stipendAmount.trim()
           ? Number(draft.stipendAmount.replace(/[^0-9.]/g, ""))
           : null;
 
@@ -1725,10 +1699,10 @@ export function CommunityFeed({
             : null,
         deadline: deadlineMs ? new Date(deadlineMs).toISOString() : null,
         cover_image_url: coverImageUrl,
-        ctc_range: draft.ctcRange || null,
-        compensation_type: draft.compensation,
+        ctc_range: isJob ? draft.ctcRange || null : null,
+        compensation_type: isJob ? null : draft.compensation,
         stipend_amount:
-          draft.compensation === "Paid" && draft.stipendAmount.trim()
+          isPaidStipend && draft.stipendAmount.trim()
             ? draft.stipendAmount.replace(/^₹\s*/, "").trim()
             : null,
         expected_skills: draft.expectedSkills.trim() || null,
@@ -1745,6 +1719,83 @@ export function CommunityFeed({
         err instanceof Error
           ? err.message
           : "Could not publish opportunity. Please try again.",
+      );
+    } finally {
+      setPublishing(false);
+      setUploadStatus(null);
+    }
+  };
+
+  const handlePublishArticle = async (articleData: {
+    title: string;
+    introduction: string;
+    content: string;
+    tags: string[];
+    audience: string;
+    allowComments: boolean;
+    coverImage: string;
+  }) => {
+    setPublishing(true);
+    setUploadStatus("Preparing article…");
+    setError(null);
+    setFeedNotice(null);
+
+    try {
+      let coverUrl: string | null = null;
+      const rawCover = articleData.coverImage?.trim() || "";
+      if (rawCover.startsWith("blob:") || rawCover.startsWith("data:image/")) {
+        setUploadStatus("Uploading cover image…");
+        const userAuth = await requireAuthenticatedUser();
+        const blob = await toCompressedImageBlob(rawCover);
+        const filePath = `${userAuth.id}/article-${Date.now()}.jpg`;
+        const { error: uploadErr } = await supabase.storage
+          .from("post-media")
+          .upload(filePath, blob, {
+            upsert: false,
+            contentType: blob.type || "image/jpeg",
+          });
+        if (uploadErr) {
+          throw new Error(`Cover upload failed: ${uploadErr.message}`);
+        }
+        const { data: urlData } = supabase.storage
+          .from("post-media")
+          .getPublicUrl(filePath);
+        coverUrl = urlData.publicUrl || null;
+      } else if (/^https?:\/\//i.test(rawCover)) {
+        coverUrl = rawCover;
+      }
+
+      setUploadStatus("Publishing article…");
+      const hashTags = (articleData.tags ?? [])
+        .map((t) => `#${t.trim().replace(/\s+/g, "")}`)
+        .filter((t) => t.length > 1)
+        .join(" ");
+
+      const formattedBody = [
+        articleData.title.trim(),
+        articleData.introduction.trim(),
+        articleData.content.trim(),
+        hashTags,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      await createPost({
+        content: formattedBody,
+        imageUrl: coverUrl,
+        category: "Article",
+        status: "published",
+      });
+
+      setWorkflow(null);
+      await loadFeed(true);
+      setFeedNotice("Article published to the Community Feed!");
+    } catch (err) {
+      setWorkflow(null);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not publish article. Please try again.",
       );
     } finally {
       setPublishing(false);
@@ -1880,6 +1931,31 @@ export function CommunityFeed({
           }}
           onPublish={(draftToSave) => {
             void handlePublishOpportunity(draftToSave);
+          }}
+        />
+        {publishing && uploadStatus && (
+          <PublishingOverlay message={uploadStatus} />
+        )}
+      </>
+    );
+
+  if (workflow === "article")
+    return (
+      <>
+        <WriteArticle
+          onBack={() => {
+            if (!publishing) setWorkflow(null);
+          }}
+          onPublish={(articleData) => {
+            void handlePublishArticle(articleData);
+          }}
+          currentUser={{
+            name: profile.name || "MSGI Member",
+            role: profile.role || "Alumni",
+            batch: academicRecords[0]?.graduation_year
+              ? `Batch ${academicRecords[0].graduation_year}`
+              : "MSGI Community",
+            avatar: profile.image || "",
           }}
         />
         {publishing && uploadStatus && (
@@ -2131,43 +2207,43 @@ export function CommunityFeed({
           </div>
         )}
 
-        {filter === "For You" && onOpenCommunityPreferences && (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "8px",
-              padding: "8px 12px",
-              marginBottom: "10px",
-              borderRadius: "12px",
-              background: "rgba(15, 36, 72, 0.06)",
-              border: "1px solid rgba(148, 163, 184, 0.18)",
-              fontSize: "0.78rem",
-            }}
-          >
-            <span style={{ opacity: 0.85 }}>
-              {activePrefCount > 0
-                ? `Tuned to ${activePrefCount} community preference${activePrefCount === 1 ? "" : "s"}`
-                : "Personalize For You with your interests & career goals"}
-            </span>
-            <button
-              type="button"
-              onClick={onOpenCommunityPreferences}
+        {filter === "For You" &&
+          onOpenCommunityPreferences &&
+          activePrefCount === 0 && (
+            <div
               style={{
-                background: "transparent",
-                border: "none",
-                fontWeight: 700,
-                color: "inherit",
-                textDecoration: "underline",
-                cursor: "pointer",
-                flexShrink: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
+                padding: "8px 12px",
+                marginBottom: "10px",
+                borderRadius: "12px",
+                background: "rgba(15, 36, 72, 0.06)",
+                border: "1px solid rgba(148, 163, 184, 0.18)",
+                fontSize: "0.78rem",
               }}
             >
-              Tune feed
-            </button>
-          </div>
-        )}
+              <span style={{ opacity: 0.85 }}>
+                Personalize For You with your interests &amp; career goals
+              </span>
+              <button
+                type="button"
+                onClick={onOpenCommunityPreferences}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  fontWeight: 700,
+                  color: "inherit",
+                  textDecoration: "underline",
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
+              >
+                Tune feed
+              </button>
+            </div>
+          )}
 
         <div className="feed-list">
           {loading ? (
@@ -2198,7 +2274,7 @@ export function CommunityFeed({
               </button>
             </div>
           ) : (
-            rankedPosts.map(({ post, matchReasons, isUnseen }) => (
+            rankedPosts.map(({ post, isUnseen }) => (
               <LiveFeedPostCard
                 key={post.id}
                 post={post}
@@ -2206,7 +2282,6 @@ export function CommunityFeed({
                 isFollowing={followingIds.has(post.author_id)}
                 followBusy={followBusyIds.has(post.author_id)}
                 onToggleFollow={handleToggleFollow}
-                matchReasons={filter === "For You" ? matchReasons : []}
                 isUnseen={isUnseen}
                 onOpenPost={(postId) => setOpenPostId(postId)}
                 onOpenLightbox={(images, index, authorName, caption) =>

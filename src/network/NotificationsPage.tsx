@@ -46,13 +46,14 @@ export function NotificationCard({
     hour: "numeric",
     minute: "2-digit",
   });
+
   return (
     <article
       className={`glass-panel network-notification ${item.read ? "is-read" : "is-unread"}`}
     >
       <div className="network-notification__avatar">
         {item.actor.image ? (
-          <Avatar person={item.actor} />
+          <Avatar person={item.actor} size="md" />
         ) : (
           <FrostedIcon name={presentation.icon as IconName} />
         )}
@@ -81,9 +82,6 @@ export function NotificationCard({
               <p className="network-notification__subject">{item.subject}</p>
             )}
           </>
-        )}
-        {item.subject && (
-          <p className="network-notification__subject">{item.subject}</p>
         )}
         <time dateTime={item.createdAt}>{dateLabel}</time>
         <div className="network-notification__actions">
@@ -139,6 +137,7 @@ export function NotificationsPage({
   const action = useServiceAction();
   const unread = items.filter((item) => !item.read).length;
   const filtered = filterNotifications(items, category);
+
   useEffect(() => {
     if (!service) {
       setLoading(false);
@@ -164,6 +163,7 @@ export function NotificationsPage({
     })();
     return () => controller.abort();
   }, [service, reload]);
+
   useEffect(() => {
     if (!loading && !loadError) onUnreadChange(unread);
   }, [unread, loading, loadError, onUnreadChange]);
@@ -179,7 +179,6 @@ export function NotificationsPage({
       () => {
         const next = markNotificationsRead(items, ids);
         setItems(next);
-        // Navigation may unmount this page before its count effect can run.
         onUnreadChange(next.filter((item) => !item.read).length);
         if (target) {
           const problem = onNavigate(target);
@@ -193,6 +192,7 @@ export function NotificationsPage({
       },
     );
   }
+
   function dismiss(item: NetworkNotification) {
     if (!service || action.busy) return;
     setNotice("");

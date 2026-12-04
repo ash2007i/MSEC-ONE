@@ -234,6 +234,16 @@ export function opportunityErrors(draft: OpportunityDraft, now = Date.now()) {
   if (!draft.title.trim() || draft.title.trim().length < 2) {
     errors.title = "Enter a role title (e.g. Software Engineer or Security Intern).";
   }
+  const isStipendRole =
+    draft.opportunityType === "Internship" ||
+    draft.opportunityType === "Fellowship";
+
+  if (isStipendRole && draft.compensation === "Paid" && draft.stipendAmount.trim()) {
+    const numeric = Number(draft.stipendAmount.replace(/[^0-9.]/g, ""));
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      errors.stipendAmount = "Enter a valid stipend amount.";
+    }
+  }
   const resolvedCompany =
     draft.company === "__other__" ? draft.customCompany.trim() : draft.company.trim();
   if (!resolvedCompany) {

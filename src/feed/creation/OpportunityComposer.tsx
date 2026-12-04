@@ -15,6 +15,7 @@ import {
   opportunityErrors,
   opportunityTypes,
   type OpportunityDraft,
+  type OpportunityType,
 } from "./model";
 import {
   EVENT_BANNER_ASPECT_OPTIONS,
@@ -142,6 +143,11 @@ export function OpportunityComposer({
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
 
+  const isJob = draft.opportunityType === "Job";
+  const isStipendRole =
+    draft.opportunityType === "Internship" ||
+    draft.opportunityType === "Fellowship";
+
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -165,13 +171,41 @@ export function OpportunityComposer({
     return Array.from(merged).sort((a, b) => a.localeCompare(b));
   }, [companyOptions]);
 
-  const errors = opportunityErrors(draft);
+  const sanitizedDraft: OpportunityDraft = {
+    ...draft,
+    ctcRange: isJob ? draft.ctcRange : "",
+    compensation: isJob ? "Paid" : draft.compensation,
+    stipendAmount:
+      isStipendRole && draft.compensation === "Paid" ? draft.stipendAmount : "",
+  };
+
+  const errors = opportunityErrors(sanitizedDraft);
   const show = (key: keyof OpportunityDraft) =>
     attempt ? errors[key] : undefined;
   const set = <K extends keyof OpportunityDraft>(
     key: K,
     value: OpportunityDraft[K],
   ) => setDraft({ ...latestDraft.current, [key]: value });
+
+  const handleTypeChange = (nextType: OpportunityType) => {
+    const nextIsJob = nextType === "Job";
+    setDraft({
+      ...latestDraft.current,
+      opportunityType: nextType,
+      ctcRange: nextIsJob ? latestDraft.current.ctcRange : "",
+      compensation: nextIsJob ? "Paid" : latestDraft.current.compensation,
+      stipendAmount: nextIsJob ? "" : latestDraft.current.stipendAmount,
+    });
+  };
+
+  const handleCompensationChange = (nextComp: "Paid" | "Unpaid") => {
+    setDraft({
+      ...latestDraft.current,
+      compensation: nextComp,
+      stipendAmount:
+        nextComp === "Paid" ? latestDraft.current.stipendAmount : "",
+    });
+  };
 
   const resolvedCompany =
     draft.company === "__other__"
@@ -226,7 +260,7 @@ export function OpportunityComposer({
     if (
       coverBusy ||
       coverError ||
-      Object.keys(opportunityErrors(draft)).length
+      Object.keys(opportunityErrors(sanitizedDraft)).length
     ) {
       return;
     }
@@ -247,7 +281,8 @@ export function OpportunityComposer({
           {draft.cover && <OpportunityBanner file={draft.cover} height={190} />}
           <p className="eyebrow">
             {draft.opportunityType.toUpperCase()} ·{" "}
-            {draft.workMode.toUpperCase()} · {draft.compensation.toUpperCase()}
+            {draft.workMode.toUpperCase()}
+            {isStipendRole ? ` · ${draft.compensation.toUpperCase()}` : ""}
           </p>
           <h2 style={{ margin: 0 }}>{draft.title.trim()}</h2>
           <dl className="fc-event-summary">
@@ -255,18 +290,26 @@ export function OpportunityComposer({
               <dt>Company / Organization</dt>
               <dd>{resolvedCompany}</dd>
             </div>
-            {draft.ctcRange && (
+            {isJob && draft.ctcRange && (
               <div>
                 <dt>CTC (per annum)</dt>
                 <dd>{draft.ctcRange}</dd>
               </div>
             )}
-            {draft.compensation === "Paid" && draft.stipendAmount.trim() && (
+            {isStipendRole && (
               <div>
-                <dt>Stipend (per month)</dt>
-                <dd>₹{draft.stipendAmount.replace(/^₹\s*/, "").trim()}</dd>
+                <dt>Compensation</dt>
+                <dd>{draft.compensation}</dd>
               </div>
             )}
+            {isStipendRole &&
+              draft.compensation === "Paid" &&
+              draft.stipendAmount.trim() && (
+                <div>
+                  <dt>Stipend (per month)</dt>
+                  <dd>₹{draft.stipendAmount.replace(/^₹\s*/, "").trim()}</dd>
+                </div>
+              )}
             {draft.workMode === "On-site" && draft.location.trim() && (
               <div>
                 <dt>Location</dt>
@@ -302,7 +345,7 @@ export function OpportunityComposer({
           </p>
           <Button
             className="set-button--block"
-            onClick={() => onPublish({ ...draft })}
+            onClick={() => onPublish(sanitizedDraft)}
           >
             Confirm &amp; Publish Opportunity
           </Button>
@@ -441,7 +484,7 @@ export function OpportunityComposer({
                   name="opportunity-type"
                   value={type}
                   checked={draft.opportunityType === type}
-                  onChange={() => set("opportunityType", type)}
+                  onChange={() => handleTypeChange(type)}
                 />
                 {type}
               </label>
@@ -466,21 +509,23 @@ export function OpportunityComposer({
             error={show("title")}
           />
 
-          {/* CTC (per annum) */}
-          <SelectField
-            id="fc-opp-ctc"
-            label="CTC (per annum)"
-            optional
-            value={draft.ctcRange}
-            onChange={(e) => set("ctcRange", e.target.value)}
-          >
-            <option value="">Select CTC range</option>
-            {ctcRanges.map((range) => (
-              <option key={range} value={range}>
-                {range}
-              </option>
-            ))}
-          </SelectField>
+          {/* CTC (per annum) — Jobs only */}
+          {isJob && (
+            <SelectField
+              id="fc-opp-ctc"
+              label="CTC (per annum)"
+              optional
+              value={draft.ctcRange}
+              onChange={(e) => set("ctcRange", e.target.value)}
+            >
+              <option value="">Select CTC range</option>
+              {ctcRanges.map((range) => (
+                <option key={range} value={range}>
+                  {range}
+                </option>
+              ))}
+            </SelectField>
+          )}
 
           {/* Work mode toggle pills */}
           <div>
@@ -524,45 +569,41 @@ export function OpportunityComposer({
             />
           )}
 
-          {/* Compensation toggle pills */}
-          <div>
-            <p className="set-field-label">Compensation</p>
-            <div
-              style={pillGroupStyle}
-              role="radiogroup"
-              aria-label="Compensation"
-            >
-              <button
-                type="button"
-                role="radio"
-                aria-checked={draft.compensation === "Paid"}
-                style={pillStyle(draft.compensation === "Paid")}
-                onClick={() => set("compensation", "Paid")}
+          {/* Compensation toggle pills — Internships & Fellowships only */}
+          {isStipendRole && (
+            <div>
+              <p className="set-field-label">Compensation</p>
+              <div
+                style={pillGroupStyle}
+                role="radiogroup"
+                aria-label="Compensation"
               >
-                <span style={{ fontWeight: 700 }}>₹</span>
-                Paid
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={draft.compensation === "Unpaid"}
-                style={pillStyle(draft.compensation === "Unpaid")}
-                onClick={() => {
-                  setDraft({
-                    ...latestDraft.current,
-                    compensation: "Unpaid",
-                    stipendAmount: "",
-                  });
-                }}
-              >
-                <CircleSvg />
-                Unpaid
-              </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={draft.compensation === "Paid"}
+                  style={pillStyle(draft.compensation === "Paid")}
+                  onClick={() => handleCompensationChange("Paid")}
+                >
+                  <span style={{ fontWeight: 700 }}>₹</span>
+                  Paid
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={draft.compensation === "Unpaid"}
+                  style={pillStyle(draft.compensation === "Unpaid")}
+                  onClick={() => handleCompensationChange("Unpaid")}
+                >
+                  <CircleSvg />
+                  Unpaid
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Stipend amount (per month) */}
-          {draft.compensation === "Paid" && (
+          {/* Stipend amount (per month) — Paid Internships & Fellowships only */}
+          {isStipendRole && draft.compensation === "Paid" && (
             <TextField
               id="fc-opp-stipend"
               label="Stipend amount (per month)"
@@ -610,7 +651,7 @@ export function OpportunityComposer({
           {/* Description */}
           <TextAreaField
             id="fc-opp-description"
-            label="Job/Internship/Fellowship description"
+            label={`${draft.opportunityType} description`}
             required
             rows={4}
             placeholder="Tell us more about the opportunity..."

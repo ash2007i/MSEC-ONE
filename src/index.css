@@ -3717,15 +3717,28 @@ body,
 }
 
 /* LinkedIn-style full-width image layouts inside post cards */
+/* Keep all post media strictly contained inside the post card */
+.feed-post {
+  overflow: hidden;
+}
+
+/* LinkedIn-style full-width image layouts inside post cards */
+/* Keep all post media strictly contained inside the post card */
+.feed-post {
+  overflow: hidden;
+}
+
+/* LinkedIn-style full-width image layouts inside post cards */
 .feed-li-grid {
   display: grid;
   gap: 3px;
-  width: calc(100% + 32px);
-  margin: 10px -16px 6px;
+  width: 100%;
+  margin: 10px 0 6px;
   overflow: hidden;
+  border-radius: 14px;
+  box-sizing: border-box;
   background: #07162f;
-  border-top: 1px solid rgb(197 164 109 / 24%);
-  border-bottom: 1px solid rgb(197 164 109 / 24%);
+  border: 1px solid rgb(197 164 109 / 24%);
 }
 
 .feed-li-grid__cell {
@@ -3893,4 +3906,58 @@ body,
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* Keep verified and unverified avatars identical in size & alignment on Home */
+.people-scroll {
+  align-items: flex-start !important;
+}
+
+.person-mini {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  flex: 0 0 76px !important;
+  width: 76px !important;
+}
+
+.person-mini > div {
+  position: relative !important;
+  width: 60px !important;
+  height: 60px !important;
+  min-width: 60px !important;
+  min-height: 60px !important;
+  flex: 0 0 60px !important;
+  display: grid !important;
+  place-items: center !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.person-mini .avatar {
+  width: 60px !important;
+  height: 60px !important;
+  min-width: 60px !important;
+  min-height: 60px !important;
+  flex: 0 0 60px !important;
+  box-sizing: border-box !important;
+}
+
+.person-mini .verify-dot {
+  position: absolute !important;
+  right: -1px !important;
+  bottom: -1px !important;
+  width: 20px !important;
+  height: 20px !important;
+  z-index: 2 !important;
+  pointer-events: none;
+}
+
+.person-mini strong,
+.person-mini small {
+  width: 100%;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

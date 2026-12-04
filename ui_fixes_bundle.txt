@@ -1,0 +1,4897 @@
+=== src/messaging/Messaging.tsx ===
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ReactNode,
+} from "react";
+import { ChatIcon, type ChatIconName } from "./ChatIcon";
+import { EmojiPicker } from "./EmojiPicker";
+import { useAnimatedDismiss } from "../ui/motion";
+import { useAuth } from "../backend/AuthContext";
+import {
+  blockUser,
+  deleteConversationForMe,
+  deleteMessage,
+  getBlockedUserIds,
+  getConversationMessages,
+  getConversationReadMessageIds,
+  getInboxConversations,
+  getOrCreateDirectConversation,
+  markMessagesAsRead,
+  parseChatAttachment,
+  sendMessage,
+  subscribeToConversation,
+  subscribeToPresence,
+  unblockUser,
+  uploadChatAttachment,
+  type ChatAttachmentMeta,
+  type ChatMemberProfile,
+  type ChatMessage,
+  type InboxConversation,
+} from "../backend/messaging";
+import {
+  listAlumniDirectory,
+  type AcademicRecord,
+  type Profile,
+} from "../backend/profile";
+import { supabase } from "../backend/supabase";
+import { useCall, type CallMode } from "./CallManager";
+import "./messaging.css";
+
+export type ActiveChatTarget = {
+  conversationId: string;
+  partnerUserId: string | null;
+  partnerName: string;
+  partnerAvatar: string | null;
+  partnerHeadline: string | null;
+};
+
+type DirectoryMember = Profile & { academicRecords: AcademicRecord[] };
+
+function formatChatTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const sameDay =
+    date.getDate() === now.getDate() &&
+    date.getMonth() === now.getMonth() &&
+    date.getFullYear() === now.getFullYear();
+  if (sameDay) {
+    return date.toLocaleTimeString("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  }
+  return date.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+}
+
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "M";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function isPreviewableOfficeOrPdf(att: ChatAttachmentMeta): boolean {
+  return (
+    /\.(pdf|docx?|xlsx?|pptx?)$/i.test(att.name) || att.mime.includes("pdf")
+  );
+}
+
+function isPreviewableText(att: ChatAttachmentMeta): boolean {
+  return /\.(txt|csv|json|md)$/i.test(att.name) || att.mime.startsWith("text/");
+}
+
+function MediaIcon({ kind }: { kind: "image" | "paperclip" | "file" }) {
+  if (kind === "image") {
+    return (
+      <svg
+        width="19"
+        height="19"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        <rect x="3" y="3" width="18" height="18" rx="3" />
+        <circle cx="8.5" cy="8.5" r="1.5" />
+        <path d="m21 15-5-5L5 21" />
+      </svg>
+    );
+  }
+  if (kind === "paperclip") {
+    return (
+      <svg
+        width="19"
+        height="19"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 2 14 8 20 8" />
+    </svg>
+  );
+}
+
+function CallSvgIcon({
+  kind,
+  size = 18,
+}: {
+  kind: "phone" | "video" | "ban";
+  size?: number;
+}) {
+  if (kind === "phone") {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.35 1.9.68 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.33 1.85.56 2.81.68A2 2 0 0 1 22 16.92z" />
+      </svg>
+    );
+  }
+  if (kind === "video") {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        <polygon points="23 7 16 12 23 17 23 7" />
+        <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <circle cx="12" cy="12" r="10" />
+      <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
+    </svg>
+  );
+}
+
+function LiveAvatar({
+  name,
+  image,
+  small = false,
+  online = false,
+}: {
+  name: string;
+  image?: string | null;
+  small?: boolean;
+  online?: boolean;
+}) {
+  return (
+    <span
+      className={`msg-avatar ${small ? "msg-avatar--small" : ""}`}
+      style={{
+        position: "relative",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "#27446a",
+        color: "#ffffff",
+        fontWeight: 700,
+        fontSize: small ? "0.74rem" : "0.88rem",
+      }}
+    >
+      {image ? <img src={image} alt="" /> : getInitials(name)}
+      {online && (
+        <span
+          aria-label="Online"
+          style={{
+            position: "absolute",
+            right: 0,
+            bottom: 0,
+            width: small ? "9px" : "11px",
+            height: small ? "9px" : "11px",
+            borderRadius: "50%",
+            background: "#22c55e",
+            border: "2px solid #ffffff",
+          }}
+        />
+      )}
+    </span>
+  );
+}
+
+function IconButton({
+  icon,
+  label,
+  onClick,
+  active = false,
+  disabled = false,
+}: {
+  icon: ChatIconName;
+  label: string;
+  onClick: () => void;
+  active?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      className={`msg-icon-button ${active ? "is-active" : ""}`}
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      disabled={disabled}
+    >
+      <ChatIcon name={icon} />
+    </button>
+  );
+}
+
+function Dialog({
+  title,
+  onClose,
+  children,
+  className = "",
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  className?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const dismiss = useAnimatedDismiss(ref, onClose);
+  const closeRef = useRef(dismiss);
+  closeRef.current = dismiss;
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const selector =
+      'button:not(:disabled), input, select, textarea, a[href], [tabindex="0"]';
+    (
+      ref.current?.querySelector<HTMLElement>("input, textarea") ||
+      ref.current?.querySelector<HTMLElement>("button")
+    )?.focus();
+    function keydown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeRef.current();
+      }
+      if (e.key !== "Tab") return;
+      const elements = [
+        ...(ref.current?.querySelectorAll<HTMLElement>(selector) || []),
+      ].filter((el) => el.getClientRects().length);
+      if (!elements.length) {
+        e.preventDefault();
+        return;
+      }
+      if (e.shiftKey && document.activeElement === elements[0]) {
+        e.preventDefault();
+        elements[elements.length - 1]?.focus();
+      } else if (
+        !e.shiftKey &&
+        document.activeElement === elements[elements.length - 1]
+      ) {
+        e.preventDefault();
+        elements[0].focus();
+      }
+    }
+    document.addEventListener("keydown", keydown, true);
+    return () => {
+      document.removeEventListener("keydown", keydown, true);
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+  return (
+    <div className="msg-overlay" onClick={dismiss}>
+      <div
+        ref={ref}
+        className={`msg-dialog msg-frost ${className}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="msg-dialog-heading">
+          <div>
+            <span className="msg-overline">MSGI ONE · MESSAGING</span>
+            <h2>{title}</h2>
+          </div>
+          <IconButton icon="close" label={`Close ${title}`} onClick={dismiss} />
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function AttachmentPreviewDialog({
+  attachment,
+  onClose,
+}: {
+  attachment: ChatAttachmentMeta;
+  onClose: () => void;
+}) {
+  const [textContent, setTextContent] = useState<string | null>(null);
+  const [loadingText, setLoadingText] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadNote, setDownloadNote] = useState("");
+
+  useEffect(() => {
+    if (attachment.kind !== "file" || !isPreviewableText(attachment)) return;
+    let active = true;
+    setLoadingText(true);
+    void fetch(attachment.url)
+      .then((res) => res.text())
+      .then((txt) => {
+        if (active) setTextContent(txt.slice(0, 50000));
+      })
+      .catch(() => {
+        if (active) setTextContent("Could not load file text preview.");
+      })
+      .finally(() => {
+        if (active) setLoadingText(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [attachment]);
+
+  const handleSaveLocally = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    setDownloadNote("");
+    try {
+      const res = await fetch(attachment.url);
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = attachment.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+      setDownloadNote("Download started");
+    } catch {
+      setDownloadNote("Unable to save directly on this device.");
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const gviewUrl = `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(attachment.url)}`;
+
+  return (
+    <Dialog title={attachment.name} onClose={onClose}>
+      <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+        {attachment.kind === "image" ? (
+          <img
+            src={attachment.url}
+            alt={attachment.name}
+            style={{
+              width: "100%",
+              maxHeight: "62vh",
+              objectFit: "contain",
+              borderRadius: "12px",
+              background: "rgba(11, 31, 69, 0.06)",
+            }}
+          />
+        ) : isPreviewableText(attachment) ? (
+          <pre
+            style={{
+              margin: 0,
+              padding: "12px",
+              maxHeight: "55vh",
+              overflow: "auto",
+              borderRadius: "12px",
+              background: "rgba(11, 31, 69, 0.06)",
+              fontSize: "0.8rem",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+            }}
+          >
+            {loadingText ? "Loading preview…" : textContent}
+          </pre>
+        ) : isPreviewableOfficeOrPdf(attachment) ? (
+          <iframe
+            title={attachment.name}
+            src={gviewUrl}
+            style={{
+              width: "100%",
+              height: "58vh",
+              border: "1px solid rgba(148,163,184,0.3)",
+              borderRadius: "12px",
+              background: "#ffffff",
+            }}
+          />
+        ) : (
+          <div
+            style={{
+              padding: "20px 14px",
+              borderRadius: "12px",
+              background: "rgba(11, 31, 69, 0.06)",
+              textAlign: "center",
+            }}
+          >
+            <MediaIcon kind="file" />
+            <p style={{ margin: "8px 0 4px", fontWeight: 600 }}>
+              {attachment.name}
+            </p>
+            <small style={{ opacity: 0.75 }}>
+              {attachment.size > 0
+                ? `${formatFileSize(attachment.size)} · `
+                : ""}
+              In-app preview is not available for this file format.
+            </small>
+          </div>
+        )}
+
+        {downloadNote && (
+          <small style={{ textAlign: "center", opacity: 0.8 }}>
+            {downloadNote}
+          </small>
+        )}
+
+        <div className="msg-dialog-actions">
+          <button type="button" className="msg-secondary" onClick={onClose}>
+            Close
+          </button>
+          <button
+            type="button"
+            className="msg-primary"
+            disabled={downloading}
+            onClick={() => void handleSaveLocally()}
+          >
+            {downloading ? "Saving…" : "Save File"}
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+function EmptyState({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="msg-empty">
+      <span className="msg-empty-icon">
+        <ChatIcon name="smile" size={26} />
+      </span>
+      <h3>{title}</h3>
+      <p>{children}</p>
+    </div>
+  );
+}
+
+function resolvePartner(
+  item: InboxConversation,
+  myUserId?: string,
+): {
+  partner: ChatMemberProfile | null;
+  title: string;
+  subtitle: string;
+} {
+  const other =
+    item.members.find((m) => m.user_id !== myUserId) ?? item.members[0] ?? null;
+  if (item.conversation.conversation_type === "group") {
+    return {
+      partner: other,
+      title: item.conversation.title || "Group Conversation",
+      subtitle: `${item.members.length} members`,
+    };
+  }
+  return {
+    partner: other,
+    title: other?.full_name?.trim() || "MSGI Member",
+    subtitle: other?.headline?.trim() || "MSGI alumni",
+  };
+}
+
+export function MessagingInbox({
+  openChat,
+  renderHeader,
+  onUnreadTotalChange,
+}: {
+  openChat: (target: ActiveChatTarget) => void;
+  renderHeader: (compose: () => void, search: () => void) => ReactNode;
+  onUnreadTotalChange?: (total: number) => void;
+}) {
+  const { user } = useAuth();
+  const [tab, setTab] = useState("Messages");
+  const [query, setQuery] = useState("");
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [compose, setCompose] = useState(false);
+  const [contactSearch, setContactSearch] = useState("");
+  const [conversations, setConversations] = useState<InboxConversation[]>([]);
+  const [directory, setDirectory] = useState<DirectoryMember[]>([]);
+  const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [startingUserId, setStartingUserId] = useState<string | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+
+  const [blockedIds, setBlockedIds] = useState<Set<string>>(() => new Set());
+  const [longPressTarget, setLongPressTarget] = useState<{
+    conversationId: string;
+    partnerUserId: string | null;
+    partnerName: string;
+  } | null>(null);
+  const [manageBusy, setManageBusy] = useState(false);
+  const [inboxToast, setInboxToast] = useState("");
+  const [blockedModalOpen, setBlockedModalOpen] = useState(false);
+  const pressTimerRef = useRef<number | null>(null);
+  const pressMovedRef = useRef(false);
+  const longPressFiredRef = useRef(false);
+
+  const cancelLongPress = useCallback(() => {
+    if (pressTimerRef.current !== null) {
+      window.clearTimeout(pressTimerRef.current);
+      pressTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => cancelLongPress();
+  }, [cancelLongPress]);
+
+  useEffect(() => {
+    void getBlockedUserIds()
+      .then((ids) => setBlockedIds(new Set(ids)))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!inboxToast) return;
+    const t = window.setTimeout(() => setInboxToast(""), 2800);
+    return () => window.clearTimeout(t);
+  }, [inboxToast]);
+
+  const startLongPress = (target: {
+    conversationId: string;
+    partnerUserId: string | null;
+    partnerName: string;
+  }) => {
+    cancelLongPress();
+    pressMovedRef.current = false;
+    longPressFiredRef.current = false;
+    pressTimerRef.current = window.setTimeout(() => {
+      if (!pressMovedRef.current) {
+        longPressFiredRef.current = true;
+        setLongPressTarget(target);
+      }
+    }, 520);
+  };
+
+  const handleDeleteChat = async () => {
+    if (!longPressTarget || manageBusy) return;
+    setManageBusy(true);
+    try {
+      await deleteConversationForMe(longPressTarget.conversationId);
+      setConversations((prev) =>
+        prev.filter(
+          (c) => c.conversation.id !== longPressTarget.conversationId,
+        ),
+      );
+      setInboxToast(`Deleted chat with ${longPressTarget.partnerName}`);
+      setLongPressTarget(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete chat.");
+      setLongPressTarget(null);
+    } finally {
+      setManageBusy(false);
+    }
+  };
+
+  const handleToggleBlock = async (partnerUserId: string, name: string) => {
+    if (manageBusy) return;
+    setManageBusy(true);
+    try {
+      const currentlyBlocked = blockedIds.has(partnerUserId);
+      const next = currentlyBlocked
+        ? await unblockUser(partnerUserId)
+        : await blockUser(partnerUserId);
+      setBlockedIds(new Set(next));
+      setInboxToast(currentlyBlocked ? `Unblocked ${name}` : `Blocked ${name}`);
+      setLongPressTarget(null);
+      if (next.length === 0) setBlockedModalOpen(false);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not update block list.",
+      );
+      setLongPressTarget(null);
+    } finally {
+      setManageBusy(false);
+    }
+  };
+
+  const loadInbox = useCallback(async () => {
+    try {
+      const list = await getInboxConversations();
+      setConversations(list);
+      setError(null);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not load conversations.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setLoading(true);
+    void loadInbox();
+    void listAlumniDirectory()
+      .then((rows) => setDirectory(rows))
+      .catch(() => {});
+
+    const channel = supabase
+      .channel("inbox-realtime-updates")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "messages" },
+        () => {
+          void loadInbox();
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [loadInbox]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    return subscribeToPresence(user.id, setOnlineUserIds);
+  }, [user?.id]);
+
+  const visibleConversations = useMemo(
+    () =>
+      conversations.filter((item) => {
+        const info = resolvePartner(item, user?.id);
+        return !(info.partner?.user_id && blockedIds.has(info.partner.user_id));
+      }),
+    [conversations, user?.id, blockedIds],
+  );
+
+  const totalUnread = useMemo(
+    () => visibleConversations.reduce((sum, item) => sum + item.unreadCount, 0),
+    [visibleConversations],
+  );
+
+  useEffect(() => {
+    onUnreadTotalChange?.(totalUnread);
+  }, [totalUnread, onUnreadTotalChange]);
+
+  const filteredConversations = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return visibleConversations.filter((item) => {
+      const info = resolvePartner(item, user?.id);
+      const matchesText =
+        !q ||
+        `${info.title} ${info.subtitle} ${item.lastMessage?.message_text ?? ""}`
+          .toLowerCase()
+          .includes(q);
+      const matchesUnread = !unreadOnly || item.unreadCount > 0;
+      return matchesText && matchesUnread;
+    });
+  }, [visibleConversations, query, unreadOnly, user?.id]);
+
+  const otherAlumni = useMemo(
+    () =>
+      directory.filter(
+        (member) =>
+          member.user_id !== user?.id && !blockedIds.has(member.user_id),
+      ),
+    [directory, user?.id, blockedIds],
+  );
+
+  const handleStartDirectChat = async (member: DirectoryMember) => {
+    if (startingUserId) return;
+    setStartingUserId(member.user_id);
+    try {
+      const conversationId = await getOrCreateDirectConversation(
+        member.user_id,
+      );
+      setCompose(false);
+      openChat({
+        conversationId,
+        partnerUserId: member.user_id,
+        partnerName: member.full_name,
+        partnerAvatar: member.avatar_url,
+        partnerHeadline: member.headline || member.company || "MSGI alumni",
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not start conversation.",
+      );
+    } finally {
+      setStartingUserId(null);
+    }
+  };
+
+  return (
+    <div className="screen msg-inbox">
+      {renderHeader(
+        () => setCompose(true),
+        () => {
+          setTab("Messages");
+          window.requestAnimationFrame(() => searchInput.current?.focus());
+        },
+      )}
+      <div className="msg-inbox-content">
+        <div className="msg-tabs" role="tablist" aria-label="Inbox sections">
+          {["Messages", "Directory"].map((label) => (
+            <button
+              role="tab"
+              key={label}
+              aria-selected={tab === label}
+              className={tab === label ? "is-active" : ""}
+              onClick={() => setTab(label)}
+            >
+              {label}
+              {label === "Messages" && totalUnread > 0 && <b>{totalUnread}</b>}
+            </button>
+          ))}
+        </div>
+
+        {error && (
+          <div className="msg-recording-error" role="alert">
+            <span>{error}</span>
+            <button
+              aria-label="Retry loading inbox"
+              onClick={() => void loadInbox()}
+            >
+              <ChatIcon name="retry" size={15} />
+            </button>
+          </div>
+        )}
+
+        {tab === "Messages" ? (
+          <>
+            <label className="msg-search msg-frost">
+              <ChatIcon name="search" size={19} />
+              <input
+                ref={searchInput}
+                placeholder="Search conversations"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {query && (
+                <button
+                  onClick={() => setQuery("")}
+                  aria-label="Clear conversation search"
+                >
+                  <ChatIcon name="close" size={16} />
+                </button>
+              )}
+            </label>
+
+            {otherAlumni.length > 0 && (
+              <section
+                className="msg-active-panel msg-frost"
+                aria-label="Start a chat"
+              >
+                <div className="msg-section-label">
+                  <span className="msg-overline">ALUMNI IN YOUR NETWORK</span>
+                  <button
+                    type="button"
+                    className="msg-text-button"
+                    onClick={() => setCompose(true)}
+                  >
+                    New chat <ChatIcon name="plus" size={14} />
+                  </button>
+                </div>
+                <div className="msg-active-list">
+                  {otherAlumni.slice(0, 8).map((member) => (
+                    <button
+                      key={member.user_id}
+                      disabled={startingUserId === member.user_id}
+                      onClick={() => void handleStartDirectChat(member)}
+                    >
+                      <LiveAvatar
+                        name={member.full_name}
+                        image={member.avatar_url}
+                        online={onlineUserIds.has(member.user_id)}
+                      />
+                      <span>{member.full_name.split(" ")[0]}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <div className="msg-list-heading">
+              <h2>Conversations</h2>
+              <div style={{ display: "flex", gap: "6px" }}>
+                {blockedIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setBlockedModalOpen(true)}
+                  >
+                    Blocked <span>{blockedIds.size}</span>
+                  </button>
+                )}
+                <button
+                  className={unreadOnly ? "is-active" : ""}
+                  aria-pressed={unreadOnly}
+                  onClick={() => setUnreadOnly(!unreadOnly)}
+                >
+                  Unread{totalUnread > 0 && <span>{totalUnread}</span>}
+                </button>
+              </div>
+            </div>
+
+            {loading ? (
+              <div
+                className="msg-loading"
+                aria-label="Loading conversations"
+                role="status"
+              >
+                <span />
+                <span />
+                <span />
+              </div>
+            ) : (
+              <div className="msg-conversations">
+                {filteredConversations.map((item) => {
+                  const info = resolvePartner(item, user?.id);
+                  const last = item.lastMessage;
+                  const lastAttachment = parseChatAttachment(
+                    last?.attachment_path,
+                  );
+                  const prefix = last?.sender_id === user?.id ? "You: " : "";
+                  const preview = last?.message_text
+                    ? `${prefix}${last.message_text}`
+                    : lastAttachment
+                      ? `${prefix}${lastAttachment.kind === "image" ? "Photo" : `File: ${lastAttachment.name}`}`
+                      : "No messages yet. Say hello.";
+                  const timeLabel = formatChatTime(
+                    last?.created_at ?? item.conversation.updated_at,
+                  );
+                  const isPartnerOnline = Boolean(
+                    info.partner?.user_id &&
+                    onlineUserIds.has(info.partner.user_id),
+                  );
+                  const pressPayload = {
+                    conversationId: item.conversation.id,
+                    partnerUserId: info.partner?.user_id ?? null,
+                    partnerName: info.title,
+                  };
+
+                  return (
+                    <button
+                      type="button"
+                      className={`msg-conversation msg-frost ${item.unreadCount > 0 ? "is-unread" : ""}`}
+                      key={item.conversation.id}
+                      onTouchStart={() => startLongPress(pressPayload)}
+                      onTouchMove={() => {
+                        pressMovedRef.current = true;
+                        cancelLongPress();
+                      }}
+                      onTouchEnd={cancelLongPress}
+                      onTouchCancel={cancelLongPress}
+                      onMouseDown={() => startLongPress(pressPayload)}
+                      onMouseUp={cancelLongPress}
+                      onMouseLeave={cancelLongPress}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        cancelLongPress();
+                        setLongPressTarget(pressPayload);
+                      }}
+                      onClick={() => {
+                        if (longPressFiredRef.current) {
+                          longPressFiredRef.current = false;
+                          return;
+                        }
+                        openChat({
+                          conversationId: item.conversation.id,
+                          partnerUserId: info.partner?.user_id ?? null,
+                          partnerName: info.title,
+                          partnerAvatar: info.partner?.avatar_url ?? null,
+                          partnerHeadline: info.subtitle,
+                        });
+                      }}
+                    >
+                      <LiveAvatar
+                        name={info.title}
+                        image={info.partner?.avatar_url}
+                        online={isPartnerOnline}
+                      />
+                      <span className="msg-conversation-copy">
+                        <span className="msg-conversation-top">
+                          <strong>{info.title}</strong>
+                          <time>{timeLabel}</time>
+                        </span>
+                        <span className="msg-contact-company">
+                          {isPartnerOnline ? "Online · " : ""}
+                          {info.subtitle}
+                        </span>
+                        <span className="msg-conversation-preview">
+                          {preview}
+                        </span>
+                      </span>
+                      {item.unreadCount > 0 && (
+                        <b className="msg-unread-count">{item.unreadCount}</b>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {!loading && !filteredConversations.length && (
+              <EmptyState
+                title={
+                  unreadOnly ? "You’re all caught up" : "No conversations yet"
+                }
+              >
+                {unreadOnly
+                  ? "There are no unread conversations."
+                  : "Tap an alumnus above or start a new conversation to chat in real time."}
+              </EmptyState>
+            )}
+
+            <p className="msg-session-note">
+              <ChatIcon name="shield" size={13} />
+              MSGI One · Private alumni messaging
+            </p>
+          </>
+        ) : (
+          <div className="msg-recipient-list">
+            {otherAlumni.map((member) => (
+              <button
+                key={member.user_id}
+                disabled={startingUserId === member.user_id}
+                onClick={() => void handleStartDirectChat(member)}
+              >
+                <LiveAvatar
+                  name={member.full_name}
+                  image={member.avatar_url}
+                  small
+                  online={onlineUserIds.has(member.user_id)}
+                />
+                <span>
+                  <strong>{member.full_name}</strong>
+                  <small>
+                    {member.company || member.city || "MSGI Network"}
+                  </small>
+                </span>
+                <ChatIcon name="forward" size={17} />
+              </button>
+            ))}
+            {!otherAlumni.length && (
+              <EmptyState title="No other members yet">
+                Alumni accounts will appear here as soon as they join.
+              </EmptyState>
+            )}
+          </div>
+        )}
+      </div>
+
+      {inboxToast && (
+        <div className="msg-toast msg-frost" role="status">
+          <ChatIcon name="check" size={16} />
+          {inboxToast}
+        </div>
+      )}
+
+      {compose && (
+        <Dialog title="New conversation" onClose={() => setCompose(false)}>
+          <label className="msg-search">
+            <ChatIcon name="search" size={18} />
+            <input
+              autoFocus
+              placeholder="Search alumni or company"
+              value={contactSearch}
+              onChange={(e) => setContactSearch(e.target.value)}
+            />
+          </label>
+          <div className="msg-recipient-list">
+            {otherAlumni
+              .filter((member) =>
+                `${member.full_name} ${member.company ?? ""} ${member.city ?? ""}`
+                  .toLowerCase()
+                  .includes(contactSearch.trim().toLowerCase()),
+              )
+              .map((member) => (
+                <button
+                  key={member.user_id}
+                  disabled={startingUserId === member.user_id}
+                  onClick={() => void handleStartDirectChat(member)}
+                >
+                  <LiveAvatar
+                    name={member.full_name}
+                    image={member.avatar_url}
+                    small
+                    online={onlineUserIds.has(member.user_id)}
+                  />
+                  <span>
+                    <strong>{member.full_name}</strong>
+                    <small>
+                      {member.company || member.city || "MSGI alumni"}
+                    </small>
+                  </span>
+                  <ChatIcon name="forward" size={17} />
+                </button>
+              ))}
+            {!otherAlumni.some((member) =>
+              `${member.full_name} ${member.company ?? ""} ${member.city ?? ""}`
+                .toLowerCase()
+                .includes(contactSearch.trim().toLowerCase()),
+            ) && <p className="msg-panel-note">No alumni match your search.</p>}
+          </div>
+        </Dialog>
+      )}
+
+      {longPressTarget && (
+        <Dialog
+          title={longPressTarget.partnerName}
+          onClose={() => !manageBusy && setLongPressTarget(null)}
+        >
+          <p className="msg-panel-note">
+            Choose an action for this conversation.
+          </p>
+          <div
+            style={{ display: "flex", flexDirection: "column", gap: "10px" }}
+          >
+            <button
+              type="button"
+              className="msg-secondary"
+              disabled={manageBusy}
+              onClick={() => void handleDeleteChat()}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "8px",
+                color: "#dc2626",
+              }}
+            >
+              <ChatIcon name="trash" size={16} />
+              {manageBusy ? "Updating…" : "Delete conversation"}
+            </button>
+            {longPressTarget.partnerUserId && (
+              <button
+                type="button"
+                className="msg-primary"
+                disabled={manageBusy}
+                onClick={() =>
+                  void handleToggleBlock(
+                    longPressTarget.partnerUserId!,
+                    longPressTarget.partnerName,
+                  )
+                }
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: "8px",
+                  background: "#b42318",
+                }}
+              >
+                <CallSvgIcon kind="ban" size={16} />
+                {blockedIds.has(longPressTarget.partnerUserId)
+                  ? `Unblock ${longPressTarget.partnerName}`
+                  : `Block ${longPressTarget.partnerName}`}
+              </button>
+            )}
+            <button
+              type="button"
+              className="msg-secondary"
+              disabled={manageBusy}
+              onClick={() => setLongPressTarget(null)}
+            >
+              Cancel
+            </button>
+          </div>
+        </Dialog>
+      )}
+
+      {blockedModalOpen && (
+        <Dialog
+          title="Blocked users"
+          onClose={() => setBlockedModalOpen(false)}
+        >
+          <div className="msg-recipient-list">
+            {Array.from(blockedIds).map((uid) => {
+              const member = directory.find((m) => m.user_id === uid);
+              const label = member?.full_name || "MSGI Member";
+              return (
+                <div
+                  key={uid}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                    padding: "8px 0",
+                  }}
+                >
+                  <strong>{label}</strong>
+                  <button
+                    type="button"
+                    className="msg-secondary"
+                    disabled={manageBusy}
+                    onClick={() => void handleToggleBlock(uid, label)}
+                  >
+                    Unblock
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
+}
+
+const DEFAULT_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
+
+function parseReplyMessage(raw: string | null): {
+  replyAuthor: string | null;
+  replySnippet: string | null;
+  body: string;
+} {
+  if (!raw) return { replyAuthor: null, replySnippet: null, body: "" };
+  const match = raw.match(/^↩\s*([^:\n]+):\s*([^\n]+)\n—\n([\s\S]*)$/);
+  if (!match) return { replyAuthor: null, replySnippet: null, body: raw };
+  return {
+    replyAuthor: match[1].trim(),
+    replySnippet: match[2].trim(),
+    body: match[3],
+  };
+}
+
+export function ConversationScreen({
+  chat,
+  onBack,
+  viewProfile,
+}: {
+  chat: ActiveChatTarget;
+  onBack: () => void;
+  viewProfile: () => void;
+}) {
+  const { user } = useAuth();
+  const { startCall, isInCall } = useCall();
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [readByPartnerIds, setReadByPartnerIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(
+    null,
+  );
+  const [menuMessage, setMenuMessage] = useState<ChatMessage | null>(null);
+  const [replyTo, setReplyTo] = useState<{
+    id: string;
+    author: string;
+    snippet: string;
+  } | null>(null);
+  const [forwardTarget, setForwardTarget] = useState<ChatMessage | null>(null);
+  const [forwardDirectory, setForwardDirectory] = useState<DirectoryMember[]>(
+    [],
+  );
+  const [forwardBusyId, setForwardBusyId] = useState<string | null>(null);
+  const [reportTarget, setReportTarget] = useState<ChatMessage | null>(null);
+
+  const reactionsKey = `msgi_msg_reactions_${chat.conversationId}`;
+  const pinnedKey = `msgi_msg_pinned_${chat.conversationId}`;
+
+  const [reactionsByMsg, setReactionsByMsg] = useState<
+    Record<string, Record<string, string>>
+  >(() => {
+    try {
+      return JSON.parse(localStorage.getItem(reactionsKey) || "{}");
+    } catch {
+      return {};
+    }
+  });
+
+  const [pinnedMessageId, setPinnedMessageId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(pinnedKey) || null;
+    } catch {
+      return null;
+    }
+  });
+
+  const msgPressTimerRef = useRef<number | null>(null);
+  const msgPressMovedRef = useRef(false);
+  const metaChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(
+    null,
+  );
+
+  const [previewAttachment, setPreviewAttachment] =
+    useState<ChatAttachmentMeta | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(
+    null,
+  );
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [headerMenu, setHeaderMenu] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ChatMessage | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [toast, setToast] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const isPartnerOnline = Boolean(
+    chat.partnerUserId && onlineUserIds.has(chat.partnerUserId),
+  );
+
+  const handleStartCall = (mode: CallMode) => {
+    if (!chat.partnerUserId) {
+      setError("Calls are only available in direct 1-on-1 chats.");
+      return;
+    }
+    setError(null);
+    void startCall({
+      mode,
+      conversationId: chat.conversationId,
+      targetUserId: chat.partnerUserId,
+      targetName: chat.partnerName,
+      targetAvatar: chat.partnerAvatar,
+    });
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(reactionsKey, JSON.stringify(reactionsByMsg));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [reactionsByMsg, reactionsKey]);
+
+  useEffect(() => {
+    try {
+      if (pinnedMessageId) localStorage.setItem(pinnedKey, pinnedMessageId);
+      else localStorage.removeItem(pinnedKey);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [pinnedMessageId, pinnedKey]);
+
+  useEffect(() => {
+    const ch = supabase.channel(`chat-meta:${chat.conversationId}`, {
+      config: { broadcast: { self: false } },
+    });
+    metaChannelRef.current = ch;
+    ch.on("broadcast", { event: "reaction" }, ({ payload }) => {
+      const p = payload as {
+        messageId?: string;
+        userId?: string;
+        emoji?: string | null;
+      };
+      if (!p?.messageId || !p?.userId) return;
+      setReactionsByMsg((prev) => {
+        const msgMap = { ...(prev[p.messageId!] ?? {}) };
+        if (p.emoji) msgMap[p.userId!] = p.emoji;
+        else delete msgMap[p.userId!];
+        return { ...prev, [p.messageId!]: msgMap };
+      });
+    })
+      .on("broadcast", { event: "pin" }, ({ payload }) => {
+        const p = payload as { messageId?: string | null };
+        setPinnedMessageId(p?.messageId ?? null);
+      })
+      .subscribe();
+
+    return () => {
+      metaChannelRef.current = null;
+      void supabase.removeChannel(ch);
+    };
+  }, [chat.conversationId]);
+
+  const cancelMsgLongPress = useCallback(() => {
+    if (msgPressTimerRef.current !== null) {
+      window.clearTimeout(msgPressTimerRef.current);
+      msgPressTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => cancelMsgLongPress();
+  }, [cancelMsgLongPress]);
+
+  const startMsgLongPress = (msg: ChatMessage) => {
+    cancelMsgLongPress();
+    msgPressMovedRef.current = false;
+    msgPressTimerRef.current = window.setTimeout(() => {
+      if (!msgPressMovedRef.current) {
+        setMenuMessage(msg);
+        setSelectedMessageId(msg.id);
+      }
+    }, 420);
+  };
+
+  const handleToggleReaction = (msg: ChatMessage, emoji: string) => {
+    if (!user?.id) return;
+    const currentEmoji = reactionsByMsg[msg.id]?.[user.id] ?? null;
+    const nextEmoji = currentEmoji === emoji ? null : emoji;
+
+    setReactionsByMsg((prev) => {
+      const msgMap = { ...(prev[msg.id] ?? {}) };
+      if (nextEmoji) msgMap[user.id] = nextEmoji;
+      else delete msgMap[user.id];
+      return { ...prev, [msg.id]: msgMap };
+    });
+
+    void metaChannelRef.current?.send({
+      type: "broadcast",
+      event: "reaction",
+      payload: { messageId: msg.id, userId: user.id, emoji: nextEmoji },
+    });
+    setMenuMessage(null);
+    setSelectedMessageId(null);
+  };
+
+  const handleTogglePin = (msg: ChatMessage) => {
+    const nextId = pinnedMessageId === msg.id ? null : msg.id;
+    setPinnedMessageId(nextId);
+    void metaChannelRef.current?.send({
+      type: "broadcast",
+      event: "pin",
+      payload: { messageId: nextId },
+    });
+    setMenuMessage(null);
+    setSelectedMessageId(null);
+    setToast(nextId ? "Message pinned" : "Message unpinned");
+  };
+
+  const handleDownloadAttachment = async (att: ChatAttachmentMeta) => {
+    setMenuMessage(null);
+    setSelectedMessageId(null);
+    try {
+      const res = await fetch(att.url);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = att.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setToast(`Downloading ${att.name}`);
+    } catch {
+      setToast("Could not download attachment");
+    }
+  };
+
+  const openForwardPicker = (msg: ChatMessage) => {
+    setMenuMessage(null);
+    setSelectedMessageId(null);
+    setForwardTarget(msg);
+    if (forwardDirectory.length === 0) {
+      void listAlumniDirectory()
+        .then((rows) =>
+          setForwardDirectory(rows.filter((r) => r.user_id !== user?.id)),
+        )
+        .catch(() => {});
+    }
+  };
+
+  const handleForwardTo = async (member: DirectoryMember) => {
+    if (!forwardTarget || forwardBusyId) return;
+    setForwardBusyId(member.user_id);
+    try {
+      const cid = await getOrCreateDirectConversation(member.user_id);
+      const parsed = parseReplyMessage(forwardTarget.message_text);
+      await sendMessage(cid, parsed.body, forwardTarget.attachment_path);
+      setForwardTarget(null);
+      setToast(`Forwarded to ${member.full_name}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not forward message.",
+      );
+    } finally {
+      setForwardBusyId(null);
+    }
+  };
+
+  const handleReportMessage = async (reason: string) => {
+    if (!reportTarget || !user?.id) return;
+    try {
+      await supabase.from("content_reports").insert({
+        reporter_id: user.id,
+        target_type: "message",
+        target_id: reportTarget.id,
+        reason,
+        details:
+          reportTarget.message_text?.slice(0, 200) || "Reported chat message",
+        status: "pending",
+      });
+    } catch {
+      // Fall back gracefully if moderation table schema differs
+    }
+    setReportTarget(null);
+    setToast("Message reported to moderators");
+  };
+
+  const clearPendingAttachment = useCallback(() => {
+    setPendingFile(null);
+    setPendingPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+    };
+  }, [pendingPreviewUrl]);
+
+  const handleSelectImage = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.currentTarget.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setError("Please select an image file (JPG, PNG, WebP, or GIF).");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError("Image is too large. Choose an image under 10 MB.");
+      return;
+    }
+    setError(null);
+    setPendingFile(file);
+    setPendingPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(file);
+    });
+  };
+
+  const handleSelectDocument = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.currentTarget.value = "";
+    if (!file) return;
+    if (file.type.startsWith("image/")) {
+      setError("Use the gallery/photo button to send images.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError("File is too large. Choose a file under 10 MB.");
+      return;
+    }
+    setError(null);
+    setPendingFile(file);
+    setPendingPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  };
+
+  const loadMessages = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await getConversationMessages(chat.conversationId, 100);
+      setMessages(list);
+
+      const myMessageIds = list
+        .filter((m) => m.sender_id === user?.id)
+        .map((m) => m.id);
+      if (myMessageIds.length > 0) {
+        const readIds = await getConversationReadMessageIds(myMessageIds);
+        setReadByPartnerIds(new Set(readIds));
+      } else {
+        setReadByPartnerIds(new Set());
+      }
+
+      const unreadIds = list
+        .filter((m) => m.sender_id !== user?.id)
+        .map((m) => m.id);
+      if (unreadIds.length > 0) {
+        void markMessagesAsRead(unreadIds).catch(() => {});
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not load conversation messages.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [chat.conversationId, user?.id]);
+
+  useEffect(() => {
+    void loadMessages();
+
+    const unsubscribe = subscribeToConversation(
+      chat.conversationId,
+      (incoming) => {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === incoming.id)) return prev;
+          return [...prev, incoming];
+        });
+        if (incoming.sender_id !== user?.id) {
+          void markMessagesAsRead([incoming.id]).catch(() => {});
+        }
+      },
+      {
+        onMessageDeleted: (deletedId) => {
+          setMessages((prev) => prev.filter((m) => m.id !== deletedId));
+          setSelectedMessageId((curr) => (curr === deletedId ? null : curr));
+        },
+        onMessageRead: (messageId, readerId) => {
+          if (readerId !== user?.id) {
+            setReadByPartnerIds((prev) => {
+              if (prev.has(messageId)) return prev;
+              const next = new Set(prev);
+              next.add(messageId);
+              return next;
+            });
+          }
+        },
+      },
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [chat.conversationId, loadMessages, user?.id]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    return subscribeToPresence(user.id, setOnlineUserIds);
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!loading) {
+      scroller.current?.scrollTo({
+        top: scroller.current.scrollHeight,
+        behavior: "auto",
+      });
+    }
+  }, [messages.length, loading]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(""), 2800);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const displayedMessages = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return messages;
+    return messages.filter((m) => {
+      const att = parseChatAttachment(m.attachment_path);
+      return `${m.message_text ?? ""} ${att?.name ?? ""}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [messages, search]);
+
+  const canSend = Boolean(draft.trim() || pendingFile) && !sending;
+
+  const handleSend = async () => {
+    const trimmed = draft.trim();
+    if ((!trimmed && !pendingFile) || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      let attachmentPayload: string | null = null;
+      if (pendingFile) {
+        attachmentPayload = await uploadChatAttachment(
+          chat.conversationId,
+          pendingFile,
+        );
+      }
+      const outboundText =
+        replyTo && trimmed
+          ? `↩ ${replyTo.author}: ${replyTo.snippet}\n—\n${trimmed}`
+          : trimmed;
+      const saved = await sendMessage(
+        chat.conversationId,
+        outboundText,
+        attachmentPayload,
+      );
+      setReplyTo(null);
+      setMessages((prev) =>
+        prev.some((m) => m.id === saved.id) ? prev : [...prev, saved],
+      );
+      setDraft("");
+      clearPendingAttachment();
+      if (composer.current) composer.current.style.height = "auto";
+      composer.current?.focus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to send message.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleDelete = async (msg: ChatMessage) => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      await deleteMessage(msg.id);
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      setSelectedMessageId(null);
+      setDeleteTarget(null);
+      setToast("Message deleted");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not delete message.",
+      );
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleCopy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setToast("Message copied");
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      setToast("Message copied");
+    }
+    setSelectedMessageId(null);
+  };
+
+  const addEmoji = (emoji: string) => {
+    const start = composer.current?.selectionStart ?? draft.length;
+    const end = composer.current?.selectionEnd ?? start;
+    setDraft(draft.slice(0, start) + emoji + draft.slice(end));
+    setEmojiOpen(false);
+    requestAnimationFrame(() => {
+      composer.current?.focus();
+      composer.current?.setSelectionRange(
+        start + emoji.length,
+        start + emoji.length,
+      );
+    });
+  };
+
+  return (
+    <div className="screen msg-chat">
+      <header className="msg-chat-header">
+        <IconButton icon="back" label="Back to inbox" onClick={onBack} />
+        <button
+          className="msg-chat-contact"
+          onClick={viewProfile}
+          aria-label={`View ${chat.partnerName}'s profile`}
+        >
+          <LiveAvatar
+            name={chat.partnerName}
+            image={chat.partnerAvatar}
+            small
+            online={isPartnerOnline}
+          />
+          <span>
+            <strong>{chat.partnerName}</strong>
+            <small
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+              }}
+            >
+              <span
+                style={{
+                  width: "7px",
+                  height: "7px",
+                  borderRadius: "50%",
+                  background: isPartnerOnline ? "#22c55e" : "#94a3b8",
+                  display: "inline-block",
+                }}
+              />
+              {isPartnerOnline ? "Online" : "Offline"}
+            </small>
+          </span>
+        </button>
+        <div className="msg-call-actions">
+          <button
+            type="button"
+            className="msg-icon-button"
+            aria-label={`Voice call ${chat.partnerName}`}
+            title="Voice call"
+            disabled={isInCall}
+            onClick={() => handleStartCall("audio")}
+          >
+            <CallSvgIcon kind="phone" />
+          </button>
+          <button
+            type="button"
+            className="msg-icon-button"
+            aria-label={`Video call ${chat.partnerName}`}
+            title="Video call"
+            disabled={isInCall}
+            onClick={() => handleStartCall("video")}
+          >
+            <CallSvgIcon kind="video" />
+          </button>
+          <IconButton
+            icon="search"
+            label="Search messages"
+            active={searchOpen}
+            onClick={() => setSearchOpen((v) => !v)}
+          />
+          <IconButton
+            icon="more"
+            label="Conversation options"
+            active={headerMenu}
+            onClick={() => setHeaderMenu((v) => !v)}
+          />
+        </div>
+      </header>
+
+      {headerMenu && (
+        <>
+          <button
+            className="msg-dismiss"
+            aria-label="Dismiss conversation options"
+            onClick={() => setHeaderMenu(false)}
+          />
+          <div
+            className="msg-header-menu msg-frost"
+            role="menu"
+            aria-label="Conversation options"
+          >
+            <button
+              role="menuitem"
+              onClick={() => {
+                setHeaderMenu(false);
+                viewProfile();
+              }}
+            >
+              <ChatIcon name="user" />
+              View profile
+            </button>
+            <button
+              role="menuitem"
+              onClick={() => {
+                setHeaderMenu(false);
+                setSearchOpen(true);
+              }}
+            >
+              <ChatIcon name="search" />
+              Search messages
+            </button>
+            <button
+              role="menuitem"
+              onClick={() => {
+                setHeaderMenu(false);
+                void loadMessages();
+              }}
+            >
+              <ChatIcon name="retry" />
+              Refresh chat
+            </button>
+          </div>
+        </>
+      )}
+
+      {searchOpen && (
+        <div className="msg-chat-search">
+          <label className="msg-search">
+            <ChatIcon name="search" size={17} />
+            <input
+              autoFocus
+              placeholder="Search this conversation"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </label>
+          <IconButton
+            icon="close"
+            label="Close message search"
+            onClick={() => {
+              setSearchOpen(false);
+              setSearch("");
+            }}
+          />
+        </div>
+      )}
+
+      {pinnedMessageId &&
+        (() => {
+          const pinnedMsg = messages.find((m) => m.id === pinnedMessageId);
+          if (!pinnedMsg) return null;
+          const parsed = parseReplyMessage(pinnedMsg.message_text);
+          const att = parseChatAttachment(pinnedMsg.attachment_path);
+          return (
+            <div className="msg-pinned-bar">
+              <button
+                type="button"
+                onClick={() => {
+                  document
+                    .getElementById(`chat-msg-${pinnedMsg.id}`)
+                    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                }}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  border: 0,
+                  background: "transparent",
+                  textAlign: "left",
+                  color: "inherit",
+                  cursor: "pointer",
+                }}
+              >
+                <strong style={{ display: "block", fontSize: "0.72rem" }}>
+                  📌 Pinned message
+                </strong>
+                <span
+                  style={{
+                    display: "block",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {parsed.body || att?.name || "Attachment"}
+                </span>
+              </button>
+              <IconButton
+                icon="close"
+                label="Unpin message"
+                onClick={() => handleTogglePin(pinnedMsg)}
+              />
+            </div>
+          );
+        })()}
+
+      <div
+        className="msg-chat-scroll"
+        ref={scroller}
+        onClick={() => {
+          if (selectedMessageId) setSelectedMessageId(null);
+        }}
+      >
+        {error && (
+          <div className="msg-recording-error" role="alert">
+            <span>{error}</span>
+            <button
+              aria-label="Dismiss chat error"
+              onClick={() => setError(null)}
+            >
+              <ChatIcon name="close" size={15} />
+            </button>
+          </div>
+        )}
+
+        {loading ? (
+          <div
+            className="msg-loading"
+            aria-label="Loading conversation"
+            role="status"
+          >
+            <span />
+            <span />
+            <span />
+          </div>
+        ) : (
+          <>
+            {!messages.length && (
+              <EmptyState title="Start a meaningful conversation">
+                Say hello to {chat.partnerName.split(" ")[0]}. Messages and
+                attachments sync in real time.
+              </EmptyState>
+            )}
+            {messages.length > 0 && !displayedMessages.length && (
+              <EmptyState title="No matching messages">
+                Try a different search term.
+              </EmptyState>
+            )}
+            {displayedMessages.map((msg) => {
+              const isMine = msg.sender_id === user?.id;
+              const isSelected = selectedMessageId === msg.id;
+              const isRead = isMine && readByPartnerIds.has(msg.id);
+              const attachment = parseChatAttachment(msg.attachment_path);
+              const parsed = parseReplyMessage(msg.message_text);
+              const reactions = Object.values(reactionsByMsg[msg.id] ?? {});
+
+              return (
+                <div
+                  key={msg.id}
+                  id={`chat-msg-${msg.id}`}
+                  className={`msg-message-row ${isMine ? "is-outgoing" : "is-incoming"}`}
+                  style={{
+                    flexDirection: "column",
+                    alignItems: isMine ? "flex-end" : "flex-start",
+                  }}
+                >
+                  <div
+                    className="msg-bubble"
+                    onTouchStart={() => startMsgLongPress(msg)}
+                    onTouchMove={() => {
+                      msgPressMovedRef.current = true;
+                      cancelMsgLongPress();
+                    }}
+                    onTouchEnd={cancelMsgLongPress}
+                    onTouchCancel={cancelMsgLongPress}
+                    onMouseDown={() => startMsgLongPress(msg)}
+                    onMouseUp={cancelMsgLongPress}
+                    onMouseLeave={cancelMsgLongPress}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      cancelMsgLongPress();
+                      setMenuMessage(msg);
+                      setSelectedMessageId(msg.id);
+                    }}
+                    style={{
+                      outline: isSelected
+                        ? "2px solid rgba(216, 188, 131, 0.95)"
+                        : undefined,
+                    }}
+                  >
+                    {parsed.replyAuthor && parsed.replySnippet && (
+                      <div className="msg-reply-quote">
+                        <strong
+                          style={{ display: "block", fontSize: "0.72rem" }}
+                        >
+                          {parsed.replyAuthor}
+                        </strong>
+                        <span>{parsed.replySnippet}</span>
+                      </div>
+                    )}
+                    {attachment && attachment.kind === "image" && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPreviewAttachment(attachment);
+                        }}
+                        style={{
+                          display: "block",
+                          padding: 0,
+                          border: 0,
+                          background: "transparent",
+                          marginBottom: parsed.body ? "6px" : "4px",
+                          cursor: "pointer",
+                        }}
+                        aria-label={`View image ${attachment.name}`}
+                      >
+                        <img
+                          src={attachment.url}
+                          alt={attachment.name}
+                          style={{
+                            maxWidth: "230px",
+                            maxHeight: "230px",
+                            width: "100%",
+                            borderRadius: "10px",
+                            objectFit: "cover",
+                            display: "block",
+                          }}
+                        />
+                      </button>
+                    )}
+                    {attachment && attachment.kind === "file" && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPreviewAttachment(attachment);
+                        }}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "8px",
+                          padding: "8px 10px",
+                          borderRadius: "10px",
+                          border: 0,
+                          background: "rgba(255,255,255,0.14)",
+                          color: "inherit",
+                          textAlign: "left",
+                          marginBottom: parsed.body ? "6px" : "4px",
+                          maxWidth: "240px",
+                          cursor: "pointer",
+                        }}
+                        aria-label={`Preview file ${attachment.name}`}
+                      >
+                        <MediaIcon kind="file" />
+                        <span style={{ overflow: "hidden" }}>
+                          <strong
+                            style={{
+                              display: "block",
+                              fontSize: "0.84rem",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {attachment.name}
+                          </strong>
+                          <small style={{ opacity: 0.78, fontSize: "0.72rem" }}>
+                            {attachment.size > 0
+                              ? `${formatFileSize(attachment.size)} · `
+                              : ""}
+                            Tap to view in app
+                          </small>
+                        </span>
+                      </button>
+                    )}
+                    {parsed.body && (
+                      <p
+                        className="msg-message-text"
+                        style={{ whiteSpace: "pre-wrap" }}
+                      >
+                        {parsed.body}
+                      </p>
+                    )}
+                    <span
+                      className="msg-receipt msg-receipt--sent"
+                      title={isMine ? (isRead ? "Read" : "Sent") : undefined}
+                    >
+                      {pinnedMessageId === msg.id && <span>📌</span>}
+                      <time>{formatChatTime(msg.created_at)}</time>
+                      {isMine && (
+                        <span
+                          style={{
+                            display: "inline-flex",
+                            color: isRead ? "#38bdf8" : "currentColor",
+                            opacity: isRead ? 1 : 0.75,
+                          }}
+                        >
+                          <ChatIcon
+                            name={isRead ? "checks" : "check"}
+                            size={13}
+                          />
+                        </span>
+                      )}
+                    </span>
+                  </div>
+
+                  {reactions.length > 0 && (
+                    <div className="msg-reactions-row">
+                      {reactions.map((emoji, idx) => (
+                        <span key={`${msg.id}-r-${idx}`}>{emoji}</span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        )}
+      </div>
+
+      {toast && (
+        <div className="msg-toast msg-frost" role="status">
+          <ChatIcon name="check" size={16} />
+          {toast}
+        </div>
+      )}
+
+      <div className="msg-composer">
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/avif"
+          style={{ display: "none" }}
+          onChange={handleSelectImage}
+        />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/csv,application/zip"
+          style={{ display: "none" }}
+          onChange={handleSelectDocument}
+        />
+
+        {replyTo && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              padding: "6px 10px",
+              marginBottom: "8px",
+              borderLeft: "3px solid #d8bc83",
+              borderRadius: "10px",
+              background: "rgba(11, 31, 69, 0.08)",
+              fontSize: "0.8rem",
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <strong style={{ display: "block", fontSize: "0.74rem" }}>
+                Replying to {replyTo.author}
+              </strong>
+              <span
+                style={{
+                  display: "block",
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  opacity: 0.8,
+                }}
+              >
+                {replyTo.snippet}
+              </span>
+            </div>
+            <IconButton
+              icon="close"
+              label="Cancel reply"
+              onClick={() => setReplyTo(null)}
+            />
+          </div>
+        )}
+
+        {pendingFile && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "10px",
+              padding: "8px 10px",
+              marginBottom: "8px",
+              borderRadius: "12px",
+              background: "rgba(15, 36, 72, 0.08)",
+              border: "1px solid rgba(216, 188, 131, 0.35)",
+            }}
+          >
+            {pendingPreviewUrl ? (
+              <img
+                src={pendingPreviewUrl}
+                alt="Selected preview"
+                style={{
+                  width: "44px",
+                  height: "44px",
+                  borderRadius: "8px",
+                  objectFit: "cover",
+                  flexShrink: 0,
+                }}
+              />
+            ) : (
+              <span
+                style={{
+                  width: "40px",
+                  height: "40px",
+                  borderRadius: "8px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  background: "rgba(216, 188, 131, 0.22)",
+                  flexShrink: 0,
+                }}
+              >
+                <MediaIcon kind="file" />
+              </span>
+            )}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div
+                style={{
+                  fontSize: "0.84rem",
+                  fontWeight: 600,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {pendingFile.name}
+              </div>
+              <small style={{ opacity: 0.72, fontSize: "0.74rem" }}>
+                {pendingPreviewUrl ? "Photo" : "Document"} ·{" "}
+                {formatFileSize(pendingFile.size)}
+              </small>
+            </div>
+            <IconButton
+              icon="close"
+              label="Remove attachment"
+              onClick={clearPendingAttachment}
+              disabled={sending}
+            />
+          </div>
+        )}
+
+        <div className="msg-composer-row">
+          <IconButton
+            icon="smile"
+            label="Open emoji picker"
+            onClick={() => setEmojiOpen(true)}
+            disabled={sending}
+          />
+          <button
+            type="button"
+            className="msg-icon-button"
+            aria-label="Send photo from gallery"
+            title="Send photo"
+            disabled={sending}
+            onClick={() => imageInputRef.current?.click()}
+          >
+            <MediaIcon kind="image" />
+          </button>
+          <button
+            type="button"
+            className="msg-icon-button"
+            aria-label="Attach document file"
+            title="Attach document"
+            disabled={sending}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <MediaIcon kind="paperclip" />
+          </button>
+          <div className="msg-input-shell">
+            <textarea
+              ref={composer}
+              rows={1}
+              value={draft}
+              placeholder={
+                pendingFile ? "Add a caption (optional)" : "Write a message"
+              }
+              aria-label="Message"
+              disabled={sending}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                e.currentTarget.style.height = "auto";
+                e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 112)}px`;
+              }}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault();
+                  void handleSend();
+                }
+              }}
+            />
+          </div>
+          <button
+            className={`msg-icon-button msg-send ${canSend ? "is-ready" : ""}`}
+            aria-label="Send message"
+            disabled={!canSend}
+            onClick={() => void handleSend()}
+          >
+            <ChatIcon name={sending ? "clock" : "send"} />
+          </button>
+        </div>
+      </div>
+
+      {emojiOpen && (
+        <Dialog
+          title="Choose an emoji"
+          onClose={() => setEmojiOpen(false)}
+          className="msg-emoji-dialog"
+        >
+          <EmojiPicker onSelect={addEmoji} />
+        </Dialog>
+      )}
+
+      {previewAttachment && (
+        <AttachmentPreviewDialog
+          attachment={previewAttachment}
+          onClose={() => setPreviewAttachment(null)}
+        />
+      )}
+
+      {deleteTarget && (
+        <Dialog title="Delete message?" onClose={() => setDeleteTarget(null)}>
+          <p className="msg-panel-note">
+            This removes your message from the conversation for everyone.
+          </p>
+          <div className="msg-dialog-actions">
+            <button
+              className="msg-secondary"
+              disabled={deleting}
+              onClick={() => setDeleteTarget(null)}
+            >
+              Cancel
+            </button>
+            <button
+              className="msg-primary"
+              disabled={deleting}
+              onClick={() => void handleDelete(deleteTarget)}
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </button>
+          </div>
+        </Dialog>
+      )}
+
+      {menuMessage &&
+        (() => {
+          const isMine = menuMessage.sender_id === user?.id;
+          const att = parseChatAttachment(menuMessage.attachment_path);
+          const parsed = parseReplyMessage(menuMessage.message_text);
+          const myReaction = user?.id
+            ? reactionsByMsg[menuMessage.id]?.[user.id]
+            : null;
+
+          return (
+            <div
+              className="msg-context-backdrop"
+              onClick={() => {
+                setMenuMessage(null);
+                setSelectedMessageId(null);
+              }}
+            >
+              <div
+                className={`msg-context-sheet ${isMine ? "is-right" : "is-left"}`}
+                role="menu"
+                aria-label="Message options"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="msg-react-bar">
+                  {DEFAULT_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      className={myReaction === emoji ? "is-picked" : ""}
+                      onClick={() => handleToggleReaction(menuMessage, emoji)}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  className="msg-context-item"
+                  onClick={() => {
+                    setReplyTo({
+                      id: menuMessage.id,
+                      author: isMine ? "You" : chat.partnerName,
+                      snippet: (parsed.body || att?.name || "Attachment").slice(
+                        0,
+                        70,
+                      ),
+                    });
+                    setMenuMessage(null);
+                    setSelectedMessageId(null);
+                    composer.current?.focus();
+                  }}
+                >
+                  <span>Reply</span>
+                  <span>↩</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="msg-context-item"
+                  onClick={() => {
+                    setMenuMessage(null);
+                    void handleCopy(parsed.body || att?.url || "");
+                  }}
+                >
+                  <span>Copy</span>
+                  <ChatIcon name="copy" size={16} />
+                </button>
+
+                {att && (
+                  <button
+                    type="button"
+                    className="msg-context-item"
+                    onClick={() => void handleDownloadAttachment(att)}
+                  >
+                    <span>Download</span>
+                    <span>⬇</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="msg-context-item"
+                  onClick={() => openForwardPicker(menuMessage)}
+                >
+                  <span>Forward</span>
+                  <ChatIcon name="forward" size={16} />
+                </button>
+
+                <button
+                  type="button"
+                  className="msg-context-item"
+                  onClick={() => handleTogglePin(menuMessage)}
+                >
+                  <span>
+                    {pinnedMessageId === menuMessage.id ? "Unpin" : "Pin"}
+                  </span>
+                  <span>📌</span>
+                </button>
+
+                {!isMine && (
+                  <button
+                    type="button"
+                    className="msg-context-item is-danger"
+                    onClick={() => {
+                      setReportTarget(menuMessage);
+                      setMenuMessage(null);
+                      setSelectedMessageId(null);
+                    }}
+                  >
+                    <span>Report</span>
+                    <span>⚑</span>
+                  </button>
+                )}
+
+                {isMine && (
+                  <button
+                    type="button"
+                    className="msg-context-item is-danger"
+                    onClick={() => {
+                      setDeleteTarget(menuMessage);
+                      setMenuMessage(null);
+                    }}
+                  >
+                    <span>Delete</span>
+                    <ChatIcon name="trash" size={16} />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+      {forwardTarget && (
+        <Dialog
+          title="Forward message to"
+          onClose={() => setForwardTarget(null)}
+        >
+          <div className="msg-recipient-list">
+            {forwardDirectory.map((member) => (
+              <button
+                key={member.user_id}
+                disabled={forwardBusyId === member.user_id}
+                onClick={() => void handleForwardTo(member)}
+              >
+                <LiveAvatar
+                  name={member.full_name}
+                  image={member.avatar_url}
+                  small
+                />
+                <span>
+                  <strong>{member.full_name}</strong>
+                  <small>
+                    {member.company || member.city || "MSGI Alumni"}
+                  </small>
+                </span>
+                <ChatIcon name="forward" size={17} />
+              </button>
+            ))}
+            {forwardDirectory.length === 0 && (
+              <p className="msg-panel-note">Loading alumni list…</p>
+            )}
+          </div>
+        </Dialog>
+      )}
+
+      {reportTarget && (
+        <Dialog title="Report message" onClose={() => setReportTarget(null)}>
+          <p className="msg-panel-note">Why are you reporting this message?</p>
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            {["Spam or scam", "Harassment", "Inappropriate content"].map(
+              (reason) => (
+                <button
+                  key={reason}
+                  type="button"
+                  className="msg-secondary"
+                  onClick={() => void handleReportMessage(reason)}
+                >
+                  {reason}
+                </button>
+              ),
+            )}
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
+}
+=== src/messaging/Messaging.css ===
+/* All styles are messaging-scoped. The existing application tokens remain unchanged. */
+.msg-frost {
+  border: 1px solid var(--glass-stroke);
+  background: var(--glass-fill);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  box-shadow: var(--glass-shadow);
+}
+.msg-icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  padding: 8px;
+  border: 1px solid rgb(197 164 109 / 24%);
+  border-radius: 13px;
+  color: var(--ink);
+  background: linear-gradient(135deg, rgb(255 255 255 / 82%), rgb(233 217 184 / 22%));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 75%);
+}
+.msg-icon-button:hover,
+.msg-icon-button.is-active {
+  border-color: rgb(36 102 197 / 30%);
+  color: var(--blue);
+  background: var(--light-blue);
+}
+.msg-icon-button:disabled {
+  opacity: 0.4;
+}
+.msg-inbox-content {
+  padding: 22px 20px 24px;
+}
+.msg-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 20px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 40%);
+  box-shadow: inset 0 1px 0 var(--white);
+}
+.msg-tabs > button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  min-height: 43px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+.msg-tabs > button.is-active {
+  background: var(--navy);
+  color: var(--white);
+  box-shadow: 0 4px 10px rgb(11 31 69 / 12%);
+}
+.msg-tabs b {
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--soft-gold);
+  font-size: 10px;
+  font-weight: 700;
+}
+.msg-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 14px;
+  color: var(--muted);
+  background: rgb(255 255 255 / 62%);
+}
+.msg-search:focus-within {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgb(36 102 197 / 8%);
+}
+.msg-search input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: 12px 0;
+  border: 0;
+  outline: 0;
+  color: var(--text);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+}
+.msg-search button {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  width: 26px;
+  padding: 0;
+  border: 0;
+  color: var(--muted);
+  background: none;
+}
+.msg-active-panel {
+  padding: 16px 18px;
+  margin-top: 20px;
+  border-radius: 20px;
+}
+.msg-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.msg-overline {
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.msg-live-count {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--blue);
+  font-size: 10px;
+  font-weight: 600;
+}
+.msg-live-count::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--blue);
+}
+.msg-active-list {
+  display: flex;
+  gap: 22px;
+  overflow-x: auto;
+  padding: 16px 0 0;
+  scrollbar-width: none;
+}
+.msg-active-list > button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  color: var(--ink);
+  background: none;
+  font-size: 11px;
+  font-weight: 600;
+}
+.msg-avatar {
+  position: relative;
+  display: inline-block;
+  width: 48px;
+  height: 48px;
+  flex: 0 0 auto;
+  border: 2px solid rgb(255 255 255 / 90%);
+  border-radius: 50%;
+  background: var(--light-blue);
+  box-shadow: 0 0 0 1px rgb(197 164 109 / 30%);
+}
+.msg-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+  object-position: center 23%;
+}
+.msg-avatar i {
+  position: absolute;
+  right: -1px;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--white);
+  border-radius: 50%;
+  background: var(--blue);
+}
+.msg-avatar--small {
+  width: 38px;
+  height: 38px;
+}
+.msg-list-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 24px 0 12px;
+}
+.msg-list-heading h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.4;
+  color: var(--ink);
+  font-weight: 700;
+  letter-spacing: -0.35px;
+}
+.msg-list-heading > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 11px;
+  font-weight: 600;
+}
+.msg-list-heading > button span {
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  color: var(--ink);
+  background: rgb(233 217 184 / 75%);
+  font-size: 10px;
+}
+.msg-list-heading > button.is-active {
+  border-color: var(--glass-stroke);
+  color: var(--ink);
+  background: var(--light-blue);
+}
+.msg-conversations {
+  display: grid;
+  gap: 10px;
+}
+.msg-conversation {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 106px;
+  padding: 16px 14px;
+  border-radius: 19px;
+  text-align: left;
+  color: var(--text);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 90%),
+    0 4px 14px rgb(11 31 69 / 3%);
+}
+.msg-conversation.is-unread {
+  border-color: rgb(197 164 109 / 62%);
+  background: linear-gradient(125deg, rgb(255 255 255 / 90%), rgb(233 217 184 / 54%));
+}
+.msg-conversation-copy {
+  display: block;
+  flex: 1;
+  min-width: 0;
+}
+.msg-conversation-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.msg-conversation-top strong {
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.4;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+}
+.msg-conversation-top time {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 500;
+}
+.msg-contact-company {
+  display: block;
+  margin: 2px 0 5px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+.msg-conversation-preview {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-conversation-preview svg {
+  display: inline;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.msg-conversation.is-unread .msg-conversation-preview {
+  padding-right: 22px;
+  color: var(--text);
+  font-weight: 600;
+}
+.msg-unread-count {
+  position: absolute;
+  bottom: 17px;
+  right: 14px;
+  display: grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 6px;
+  color: var(--white);
+  background: var(--navy);
+  font-size: 10px;
+  font-weight: 600;
+}
+.msg-session-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin: 24px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+.msg-announcements {
+  display: grid;
+  gap: 16px;
+}
+.msg-announcements article {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 20px 16px;
+  border-radius: 20px;
+}
+.msg-announcement-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 12px;
+  color: var(--ink);
+  background: var(--glass-icon);
+}
+.msg-announcements h3 {
+  margin: 7px 0;
+  font-size: 18px;
+  line-height: 1.35;
+  color: var(--ink);
+  font-weight: 700;
+}
+.msg-announcements article p:not(.msg-overline) {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.msg-text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  color: var(--blue);
+  background: none;
+  font-size: 12px;
+  font-weight: 600;
+}
+.msg-empty {
+  padding: 32px 12px;
+  color: var(--muted);
+  text-align: center;
+}
+.msg-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 16px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 17px;
+  color: var(--ink);
+  background: var(--glass-icon);
+}
+.msg-empty h3 {
+  margin: 0 0 8px;
+  color: var(--ink);
+  font-size: 21px;
+  line-height: 1.3;
+  font-weight: 700;
+}
+.msg-empty p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  font-weight: 500;
+}
+
+/* Dedicated chatboard. Only this screen owns these header and composer styles. */
+.screen.msg-chat {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  background: var(--canvas-fill);
+}
+.msg-chat-header {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+  min-height: 90px;
+  padding: 18px 12px;
+  border-bottom: 1px solid var(--glass-stroke);
+  border-radius: 0 0 22px 22px;
+  color: var(--ink);
+  background: linear-gradient(
+    125deg,
+    rgb(255 255 255 / 84%),
+    rgb(250 248 242 / 90%),
+    rgb(233 217 184 / 48%)
+  );
+  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(22px);
+  box-shadow:
+    0 6px 20px rgb(11 31 69 / 5%),
+    inset 0 1px 0 var(--white);
+}
+.msg-chat-header > .msg-icon-button {
+  width: 30px;
+  padding: 5px;
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+.msg-chat-contact {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 9px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+}
+.msg-chat-contact > span:last-child {
+  min-width: 0;
+}
+.msg-chat-contact strong {
+  display: block;
+  overflow: hidden;
+  font-size: 15px;
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-chat-contact small {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+.msg-call-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.msg-call-actions .msg-icon-button {
+  width: 32px;
+  height: 34px;
+  padding: 7px;
+  border-radius: 11px;
+}
+.msg-call-actions svg {
+  width: 17px;
+  height: 17px;
+}
+.msg-chat-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+}
+.msg-chat-search > .msg-search {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+}
+.msg-chat-search .msg-search input {
+  padding: 8px 0;
+}
+.msg-pinned-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  width: calc(100% - 32px);
+  margin: 12px 16px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 13px;
+  color: var(--ink);
+  background: rgb(250 248 242 / 85%);
+  text-align: left;
+}
+.msg-pinned-bar > span {
+  flex: 1;
+  min-width: 0;
+}
+.msg-pinned-bar b,
+.msg-pinned-bar small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-pinned-bar b {
+  font-size: 11px;
+  font-weight: 700;
+}
+.msg-pinned-bar small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.msg-chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 20px 18px 24px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--soft-gold) transparent;
+  scroll-padding: 64px 0;
+}
+.msg-conversation-date {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+.msg-conversation-date > span {
+  width: 32px;
+  height: 1px;
+  background: var(--border);
+}
+.msg-prototype-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 0 0 36px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 500;
+}
+.msg-message-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  max-width: 85%;
+  margin: 0 0 16px;
+}
+.msg-message-row.is-outgoing {
+  margin-left: auto;
+  align-items: flex-end;
+}
+.msg-message-row.is-incoming {
+  align-items: flex-start;
+}
+.msg-bubble {
+  min-width: 80px;
+  max-width: 100%;
+  padding: 13px 15px 9px;
+  border: 1px solid rgb(197 164 109 / 30%);
+  border-radius: 19px 19px 19px 6px;
+  outline-offset: 3px;
+  color: var(--text);
+  background: linear-gradient(145deg, rgb(255 255 255 / 94%), rgb(250 248 242 / 87%));
+  box-shadow:
+    inset 0 1px 0 var(--white),
+    0 4px 14px rgb(11 31 69 / 4%);
+  -webkit-user-select: text;
+  user-select: text;
+  transition: outline-color 0.16s ease;
+}
+.is-outgoing .msg-bubble {
+  border-color: rgb(255 255 255 / 16%);
+  border-radius: 19px 19px 6px 19px;
+  color: var(--white);
+  background: linear-gradient(130deg, var(--navy), var(--navy-2));
+  box-shadow:
+    0 5px 14px rgb(11 31 69 / 12%),
+    inset 0 1px 0 rgb(255 255 255 / 10%);
+}
+.msg-message-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.6;
+  font-weight: 500;
+}
+.msg-receipt {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 7px;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.4;
+  font-weight: 500;
+}
+.is-outgoing .msg-receipt {
+  color: rgb(255 255 255 / 74%);
+}
+.is-outgoing .msg-receipt--seen {
+  color: var(--premium-gold);
+}
+.msg-receipt time {
+  margin-right: 2px;
+}
+.msg-message-row.is-selected .msg-bubble,
+.msg-message-row.is-flashing .msg-bubble {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+}
+.msg-message-row.is-selected {
+  z-index: 9;
+}
+.msg-message-toolbar {
+  position: absolute;
+  top: -42px;
+  left: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 13px;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.msg-message-row.is-outgoing .msg-message-toolbar {
+  left: auto;
+  right: 0;
+}
+.msg-message-toolbar .msg-icon-button {
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: none;
+}
+.msg-message-toolbar svg {
+  width: 18px;
+  height: 18px;
+}
+.msg-message-row.is-selected .msg-message-toolbar,
+.msg-message-row:focus-within .msg-message-toolbar {
+  visibility: visible;
+  opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .msg-message-row:hover .msg-message-toolbar {
+    visibility: visible;
+    opacity: 1;
+  }
+}
+.msg-forwarded {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+.is-outgoing .msg-forwarded {
+  color: var(--premium-gold);
+}
+.msg-reaction-badges {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: -3px;
+  padding: 0 7px;
+}
+.msg-reaction-badges button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 37px;
+  min-height: 26px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--ivory);
+  box-shadow: 0 2px 6px rgb(11 31 69 / 7%);
+}
+.msg-reaction-badges button.is-mine {
+  border-color: var(--gold);
+  background: var(--soft-gold);
+}
+.msg-reaction-badges .msg-native-emoji {
+  font-size: 16px;
+  line-height: 1.3;
+}
+.msg-reaction-badges b {
+  font-size: 10px;
+  font-weight: 700;
+}
+.msg-quote {
+  display: block;
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 9px 10px;
+  border: 0;
+  border-left: 3px solid var(--gold);
+  border-radius: 8px;
+  color: var(--ink);
+  background: rgb(220 235 250 / 65%);
+  text-align: left;
+}
+.msg-quote b,
+.msg-quote span {
+  display: block;
+}
+.msg-quote b {
+  margin-bottom: 3px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.msg-quote span {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.5;
+  font-weight: 500;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.is-outgoing .msg-quote {
+  color: var(--white);
+  background: rgb(255 255 255 / 10%);
+}
+.is-outgoing .msg-quote b {
+  color: var(--premium-gold);
+}
+.msg-opportunity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.msg-opportunity > span {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 44px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 12px;
+  color: var(--ink);
+  background: var(--glass-icon);
+}
+.msg-opportunity small {
+  color: var(--muted);
+  font-size: 8px;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+}
+.msg-opportunity strong {
+  display: block;
+  margin: 4px 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+.msg-opportunity p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.msg-attachment-view {
+  width: 100%;
+  min-width: 0;
+}
+.msg-attachment-view img {
+  max-width: 100%;
+  max-height: 220px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  object-fit: contain;
+}
+.msg-file-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  color: inherit;
+  text-decoration: none;
+}
+.msg-file-link > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-weight: 600;
+}
+.msg-file-link small {
+  display: block;
+  margin-top: 4px;
+  opacity: 0.75;
+  font-size: 9px;
+  font-weight: 500;
+}
+.msg-voice-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.msg-attachment-view audio {
+  display: block;
+  width: 238px;
+  max-width: 100%;
+  height: 38px;
+  border-radius: 12px;
+}
+.msg-deleted-text {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  opacity: 0.8;
+  font-size: 12px;
+  font-weight: 500;
+  font-style: italic;
+}
+.msg-send-failed {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 5px 0;
+  border: 0;
+  color: var(--ink);
+  background: transparent;
+  font-size: 10px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.msg-loading {
+  display: grid;
+  gap: 24px;
+}
+.msg-loading > span {
+  width: 70%;
+  height: 76px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 20px;
+  background: rgb(255 255 255 / 60%);
+}
+.msg-loading > span:nth-child(2) {
+  justify-self: end;
+  background: var(--light-blue);
+}
+
+/* Floating action controls are clamped to the chat viewport in component logic. */
+.msg-dismiss {
+  position: absolute;
+  z-index: 20;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: default;
+}
+.msg-floating {
+  position: absolute;
+  z-index: 25;
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  border-radius: 18px;
+  background: linear-gradient(
+    140deg,
+    rgb(255 255 255 / 96%),
+    rgb(250 248 242 / 95%),
+    rgb(233 217 184 / 88%)
+  );
+  box-shadow:
+    0 14px 42px rgb(7 22 47 / 18%),
+    inset 0 1px 0 var(--white);
+}
+.msg-context-menu {
+  width: 254px;
+  padding: 7px;
+}
+.msg-context-menu > button,
+.msg-header-menu > button,
+.msg-attachment-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 39px;
+  padding: 9px 11px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--ink);
+  background: transparent;
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 600;
+  text-align: left;
+}
+.msg-context-menu > button svg,
+.msg-header-menu > button svg,
+.msg-attachment-menu > button svg {
+  width: 18px;
+  height: 18px;
+}
+.msg-context-menu > button:hover,
+.msg-header-menu > button:hover,
+.msg-attachment-menu > button:hover {
+  background: rgb(220 235 250 / 75%);
+}
+.msg-menu-divider {
+  height: 1px;
+  margin: 6px;
+  background: var(--glass-stroke);
+}
+.msg-context-menu > button.msg-destructive {
+  color: var(--ink);
+  background: rgb(233 217 184 / 42%);
+  margin-top: 3px;
+}
+.msg-context-menu > button.msg-destructive:hover {
+  background: var(--soft-gold);
+}
+.msg-quick-reactions {
+  width: 318px;
+  padding: 12px;
+}
+.msg-quick-reactions > p {
+  margin-bottom: 8px;
+  font-size: 9px;
+}
+.msg-quick-reactions > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.msg-quick-reactions button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 32px;
+  padding: 3px;
+  border: 0;
+  border-radius: 9px;
+  color: var(--ink);
+  background: transparent;
+  font-size: 24px;
+}
+.msg-quick-reactions button:hover {
+  background: var(--light-blue);
+}
+.msg-native-emoji {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  font-weight: 500;
+}
+.msg-header-menu {
+  position: absolute;
+  z-index: 25;
+  top: 80px;
+  right: 12px;
+  width: min(254px, calc(100% - 24px));
+  padding: 7px;
+  border-radius: 17px;
+  background: linear-gradient(135deg, rgb(255 255 255 / 96%), rgb(250 248 242 / 95%));
+}
+.msg-toast {
+  position: absolute;
+  z-index: 30;
+  left: 20px;
+  right: 20px;
+  bottom: 104px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 11px 14px;
+  border-radius: 13px;
+  color: var(--ink);
+  background: rgb(250 248 242 / 96%);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* Bottom composer expands for reply/edit states, never for overlay menus. */
+.msg-composer {
+  position: relative;
+  z-index: 12;
+  flex-shrink: 0;
+  padding: 12px 12px max(16px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--glass-stroke);
+  border-radius: 22px 22px 0 0;
+  background: linear-gradient(
+    120deg,
+    rgb(255 255 255 / 85%),
+    rgb(250 248 242 / 92%),
+    rgb(233 217 184 / 38%)
+  );
+  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(22px);
+  box-shadow: 0 -5px 20px rgb(11 31 69 / 4%);
+}
+.msg-composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+}
+.msg-composer-row > .msg-icon-button {
+  width: 34px;
+  height: 42px;
+  padding: 8px 6px;
+  border-color: transparent;
+  box-shadow: none;
+  background: transparent;
+}
+.msg-composer-row > .msg-icon-button:hover {
+  background: var(--light-blue);
+}
+.msg-composer-row > .msg-gif-button {
+  width: 32px;
+  padding: 8px 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.msg-input-shell {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 64%);
+  box-shadow: inset 0 1px 0 var(--white);
+}
+.msg-input-shell:focus-within {
+  border-color: rgb(36 102 197 / 45%);
+  box-shadow: 0 0 0 3px rgb(36 102 197 / 6%);
+}
+.msg-input-shell textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  max-height: 112px;
+  resize: none;
+  padding: 10px 12px;
+  border: 0;
+  outline: 0;
+  color: var(--text);
+  background: transparent;
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 500;
+  scrollbar-width: thin;
+}
+.msg-composer-row > .msg-send {
+  width: 40px;
+  border: 1px solid var(--glass-stroke);
+  background: var(--glass-icon);
+}
+.msg-composer-row > .msg-send.is-ready {
+  color: var(--white);
+  border-color: var(--ink);
+  background: linear-gradient(135deg, var(--navy), var(--navy-2));
+  box-shadow: 0 4px 12px rgb(11 31 69 / 12%);
+}
+.msg-reply-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 2px 12px;
+  padding: 10px 8px 10px 12px;
+  border-left: 3px solid var(--gold);
+  border-radius: 12px;
+  color: var(--ink);
+  background: linear-gradient(100deg, rgb(220 235 250 / 60%), rgb(233 217 184 / 30%));
+}
+.msg-reply-preview > div {
+  flex: 1;
+  min-width: 0;
+}
+.msg-reply-preview b {
+  font-size: 11px;
+  font-weight: 700;
+}
+.msg-reply-preview p {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-reply-preview .msg-icon-button {
+  width: 29px;
+  height: 30px;
+  padding: 5px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.msg-attachment-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 12px;
+  z-index: 25;
+  width: 222px;
+  padding: 8px;
+  border-radius: 17px;
+  background: linear-gradient(
+    135deg,
+    rgb(255 255 255 / 96%),
+    rgb(250 248 242 / 95%),
+    rgb(233 217 184 / 88%)
+  );
+}
+.msg-attachment-menu > button {
+  min-height: 44px;
+}
+.msg-attachment-menu small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 500;
+}
+.msg-composer > .msg-dismiss {
+  position: fixed;
+}
+.msg-recording-state {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 8px;
+  align-self: stretch;
+  min-width: 0;
+  padding: 0 9px;
+  color: var(--ink);
+}
+.msg-recording-state strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.msg-recording-state > span:last-child {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+.msg-recording-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--gold);
+  animation: msg-record-pulse 1.3s ease-in-out infinite;
+}
+@keyframes msg-record-pulse {
+  50% {
+    box-shadow: 0 0 0 5px rgb(197 164 109 / 17%);
+  }
+}
+.msg-recording-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 12px;
+  color: var(--ink);
+  background: var(--soft-gold);
+  font-size: 11px;
+  line-height: 1.6;
+  font-weight: 500;
+}
+.msg-recording-error > button {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  color: var(--ink);
+  background: none;
+}
+.msg-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Modals remain inside the existing mobile canvas, with keyboard focus trapping. */
+.msg-overlay {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 14px;
+  background: rgb(7 22 47 / 32%);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+.msg-dialog {
+  width: 100%;
+  max-width: 460px;
+  max-height: calc(100% - 12px);
+  overflow-y: auto;
+  padding: 22px 18px;
+  border-radius: 24px;
+  color: var(--text);
+  background: linear-gradient(
+    140deg,
+    rgb(255 255 255 / 97%),
+    rgb(250 248 242 / 95%),
+    rgb(233 217 184 / 88%)
+  );
+  box-shadow:
+    0 16px 50px rgb(7 22 47 / 18%),
+    inset 0 1px 0 var(--white);
+}
+.msg-dialog-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.msg-dialog-heading h2 {
+  margin: 5px 0 0;
+  color: var(--ink);
+  font-size: 23px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+}
+.msg-dialog-heading .msg-overline {
+  font-size: 8px;
+}
+.msg-dialog-heading .msg-icon-button {
+  width: 32px;
+  height: 34px;
+  padding: 6px;
+}
+.msg-panel-note {
+  margin: 10px 0 20px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+  font-weight: 500;
+}
+.msg-panel-note .msg-text-button {
+  display: flex;
+  margin-top: 8px;
+}
+.msg-primary,
+.msg-secondary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 13px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 13px;
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 600;
+}
+.msg-primary {
+  color: var(--white);
+  border-color: var(--ink);
+  background: linear-gradient(125deg, var(--navy), var(--navy-2));
+  box-shadow: 0 5px 12px rgb(11 31 69 / 10%);
+}
+.msg-primary:disabled {
+  opacity: 0.45;
+  cursor: default;
+  box-shadow: none;
+}
+.msg-secondary {
+  color: var(--ink);
+  background: rgb(255 255 255 / 68%);
+}
+.msg-dialog-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+.msg-dialog-actions > .msg-secondary {
+  flex: 0 0 32%;
+}
+.msg-original-preview {
+  padding: 13px 14px;
+  margin-bottom: 16px;
+  border-left: 3px solid var(--gold);
+  border-radius: 12px;
+  background: rgb(220 235 250 / 40%);
+}
+.msg-original-preview p {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 5px 0 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.65;
+  font-weight: 500;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.msg-original-preview small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.msg-recipient-list {
+  max-height: 280px;
+  overflow-y: auto;
+  margin-top: 12px;
+}
+.msg-recipient-list > button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 64px;
+  padding: 10px 5px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--ink);
+  background: transparent;
+  text-align: left;
+}
+.msg-recipient-list > button:hover,
+.msg-recipient-list > button[aria-pressed="true"] {
+  background: rgb(220 235 250 / 46%);
+}
+.msg-recipient-list > button > span:not(.msg-avatar) {
+  flex: 1;
+  min-width: 0;
+}
+.msg-recipient-list strong,
+.msg-recipient-list small {
+  display: block;
+}
+.msg-recipient-list strong {
+  font-size: 14px;
+  font-weight: 700;
+}
+.msg-recipient-list small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.msg-recipient-list i:not(.msg-avatar i) {
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 7px;
+  background: rgb(255 255 255 / 65%);
+}
+.msg-recipient-list i.is-checked {
+  color: var(--white);
+  border-color: var(--ink);
+  background: var(--navy);
+}
+.msg-recipient-list button[aria-pressed="true"] > i {
+  color: var(--white);
+  border-color: var(--ink);
+  background: var(--navy);
+}
+.msg-info {
+  margin: 0;
+}
+.msg-info > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--border);
+}
+.msg-info dt {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.msg-info dd {
+  margin: 0;
+  color: var(--ink);
+  text-align: right;
+  font-size: 13px;
+  font-weight: 600;
+}
+.msg-copy-text {
+  width: 100%;
+  min-height: 120px;
+  padding: 12px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 12px;
+  color: var(--text);
+  background: var(--white);
+  font-size: 14px;
+  line-height: 1.6;
+  font-weight: 500;
+}
+.msg-call-preview {
+  padding: 8px 4px 0;
+  text-align: center;
+}
+.msg-call-preview .msg-avatar {
+  width: 76px;
+  height: 76px;
+}
+.msg-call-preview h3 {
+  margin: 16px 0;
+  color: var(--ink);
+  font-size: 24px;
+  font-weight: 700;
+}
+.msg-call-mode {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  margin: 0 auto;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 18px;
+  color: var(--ink);
+  background: var(--glass-icon);
+}
+.msg-call-preview p {
+  margin: 20px 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+  font-weight: 500;
+}
+
+/* Native emoji data is lazy-loaded; no images or provider API keys are involved. */
+.msg-emoji-dialog {
+  padding: 18px 14px;
+}
+.msg-emoji-dialog .msg-dialog-heading {
+  margin-bottom: 16px;
+  padding: 0 3px;
+}
+.msg-emoji-dialog .msg-dialog-heading h2 {
+  font-size: 22px;
+}
+.msg-emoji-categories {
+  display: flex;
+  justify-content: space-between;
+  gap: 1px;
+  margin: 12px 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.msg-emoji-categories > button {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  width: 34px;
+  height: 36px;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--muted);
+  background: transparent;
+}
+.msg-emoji-categories > button[aria-selected="true"] {
+  color: var(--ink);
+  border-color: var(--glass-stroke);
+  background: var(--soft-gold);
+}
+.msg-emoji-scroll {
+  max-height: min(348px, 45dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--gold) transparent;
+}
+.msg-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 3px;
+  padding: 7px 0 14px;
+}
+.msg-emoji-grid > button {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 36px;
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  font-size: 26px;
+  line-height: 1.2;
+}
+.msg-emoji-grid > button:hover,
+.msg-emoji-grid > button:focus-visible {
+  background: var(--light-blue);
+  border-color: var(--glass-stroke);
+}
+.msg-emoji-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+.msg-emoji-label select {
+  max-width: 105px;
+  min-height: 28px;
+  padding: 3px 4px;
+  border: 1px solid var(--glass-stroke);
+  border-radius: 7px;
+  color: var(--muted);
+  background: rgb(255 255 255 / 65%);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+@media (max-width: 360px) {
+  .msg-inbox-content {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .msg-chat-header {
+    gap: 5px;
+    padding: 14px 8px;
+  }
+  .msg-chat-header > .msg-icon-button {
+    width: 26px;
+  }
+  .msg-chat-contact {
+    gap: 7px;
+  }
+  .msg-chat-contact .msg-avatar {
+    width: 32px;
+    height: 32px;
+  }
+  .msg-chat-contact strong {
+    font-size: 13px;
+  }
+  .msg-call-actions {
+    gap: 3px;
+  }
+  .msg-call-actions .msg-icon-button {
+    width: 29px;
+    height: 32px;
+    padding: 6px;
+  }
+  .msg-chat-scroll {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .msg-message-row {
+    max-width: 89%;
+  }
+  .msg-message-text {
+    font-size: 13px;
+  }
+  .msg-composer {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+  .msg-composer-row {
+    gap: 2px;
+  }
+  .msg-composer-row > .msg-icon-button {
+    width: 30px;
+  }
+  .msg-composer-row > .msg-gif-button {
+    width: 28px;
+  }
+  .msg-composer-row > .msg-send {
+    width: 36px;
+  }
+  .msg-emoji-grid {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+  .msg-conversation {
+    gap: 10px;
+    padding: 14px 11px;
+  }
+  .msg-conversation .msg-avatar {
+    width: 42px;
+    height: 42px;
+  }
+  .msg-conversation-top strong {
+    font-size: 14px;
+  }
+  .msg-conversation-top time {
+    font-size: 8px;
+  }
+  .msg-dialog {
+    padding: 20px 14px;
+  }
+  .msg-emoji-dialog {
+    padding: 16px 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg-recording-dot {
+    animation: none;
+  }
+  .msg-message-toolbar,
+  .msg-bubble {
+    transition: none;
+  }
+}
+
+.msg-icon-button,
+.msg-announcement-icon,
+.msg-empty-icon {
+  border-radius: 999px;
+}
+
+.msg-bubble,
+.msg-bubble *,
+.msg-message-text {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.msg-context-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  background: rgba(7, 22, 47, 0.36);
+  backdrop-filter: blur(4px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 20px;
+}
+
+.msg-context-sheet {
+  width: min(260px, 86vw);
+  border-radius: 18px;
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.96);
+  color: #0b1f45;
+  border: 1px solid rgba(197, 164, 109, 0.4);
+  box-shadow: 0 18px 42px rgba(7, 22, 47, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.msg-context-sheet.is-right {
+  align-self: flex-end;
+}
+
+.msg-context-sheet.is-left {
+  align-self: flex-start;
+}
+
+.msg-react-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 999px;
+  background: rgba(11, 31, 69, 0.06);
+  margin-bottom: 4px;
+}
+
+.msg-react-bar button {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 1.25rem;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.msg-react-bar button.is-picked {
+  background: rgba(216, 188, 131, 0.45);
+}
+
+.msg-context-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: #0b1f45;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.msg-context-item:hover {
+  background: rgba(11, 31, 69, 0.06);
+}
+
+.msg-context-item.is-danger {
+  color: #dc2626;
+}
+
+.msg-reactions-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: -6px;
+  margin-bottom: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid rgba(197, 164, 109, 0.45);
+  box-shadow: 0 2px 8px rgba(7, 22, 47, 0.1);
+  font-size: 0.82rem;
+}
+
+.msg-pinned-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: rgba(216, 188, 131, 0.22);
+  border-bottom: 1px solid rgba(197, 164, 109, 0.35);
+  font-size: 0.8rem;
+  color: #0b1f45;
+}
+
+.msg-reply-quote {
+  padding: 6px 9px;
+  margin-bottom: 6px;
+  border-left: 3px solid #d8bc83;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+/* Fill the full screen behind the bottom taskbar on Inbox -> Directory */
+.msg-inbox {
+  padding-bottom: 0 !important;
+}
+
+.msg-inbox-content {
+  padding-bottom: 120px !important;
+}
+
+.msg-inbox-content > .msg-recipient-list {
+  max-height: none !important;
+  height: auto !important;
+  overflow: visible !important;
+  flex: none !important;
+}
+=== src/network/NotificationsPage.tsx ===
+import { useEffect, useState } from "react";
+import {
+  Avatar,
+  FrostedIcon,
+  Icon,
+  GlassPanel,
+  type IconName,
+} from "../ui/chrome";
+import { Button, ChipGroup, EmptyState, InlineMessage } from "../settings/ui";
+import {
+  notificationCategories,
+  requireAcknowledgement,
+  type NetworkNotification,
+  type NotificationCategory,
+  type NotificationService,
+  type NotificationTarget,
+} from "./services";
+import {
+  filterNotifications,
+  markNotificationsRead,
+  notificationPresentation,
+  validateNotifications,
+} from "./model";
+import { IconAction, NetworkPage } from "./ui";
+import { useServiceAction } from "./useServiceAction";
+
+export function NotificationCard({
+  item,
+  busy,
+  onRead,
+  onDismiss,
+  onOpen,
+}: {
+  item: NetworkNotification;
+  busy: boolean;
+  onRead: () => void;
+  onDismiss: () => void;
+  onOpen: () => void;
+}) {
+  const presentation = notificationPresentation[item.kind];
+  const date = new Date(item.createdAt);
+  const dateLabel = date.toLocaleString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return (
+    <article
+      className={`glass-panel network-notification ${item.read ? "is-read" : "is-unread"}`}
+    >
+      <div className="network-notification__avatar">
+        {item.actor.image ? (
+          <Avatar person={item.actor} />
+        ) : (
+          <FrostedIcon name={presentation.icon as IconName} />
+        )}
+      </div>
+      <div className="network-notification__body">
+        <div className="network-notification__meta">
+          <span>{presentation.category}</span>
+          <span className="network-read-status">
+            {!item.read && <i aria-hidden />}
+            {item.read ? "Read" : "Unread"}
+          </span>
+        </div>
+        {item.kind === "message" ? (
+          <p>
+            <strong>{item.actor.name}</strong>{" "}
+            {item.subject
+              ? `texted "${item.subject}"`
+              : "sent you a new message."}
+          </p>
+        ) : (
+          <>
+            <p>
+              <strong>{item.actor.name}</strong> {presentation.description}
+            </p>
+            {item.subject && (
+              <p className="network-notification__subject">{item.subject}</p>
+            )}
+          </>
+        )}
+        {item.subject && (
+          <p className="network-notification__subject">{item.subject}</p>
+        )}
+        <time dateTime={item.createdAt}>{dateLabel}</time>
+        <div className="network-notification__actions">
+          {item.target && (
+            <Button
+              variant="ghost"
+              className="set-button--compact"
+              disabled={busy}
+              onClick={onOpen}
+            >
+              {presentation.action} <Icon name="chevron" size={14} />
+            </Button>
+          )}
+          {!item.read && (
+            <Button
+              variant="ghost"
+              className="set-button--compact"
+              disabled={busy}
+              onClick={onRead}
+            >
+              <Icon name="check" size={14} /> Mark as Read
+            </Button>
+          )}
+        </div>
+      </div>
+      <IconAction
+        icon="close"
+        label={`Dismiss notification from ${item.actor.name}`}
+        disabled={busy}
+        onClick={onDismiss}
+      />
+    </article>
+  );
+}
+
+export function NotificationsPage({
+  service,
+  onBack,
+  onNavigate,
+  onUnreadChange,
+}: {
+  service?: NotificationService;
+  onBack: () => void;
+  onNavigate: (target: NotificationTarget) => string | null;
+  onUnreadChange: (unread: number) => void;
+}) {
+  const [items, setItems] = useState<NetworkNotification[]>([]);
+  const [category, setCategory] = useState<NotificationCategory>("All");
+  const [loading, setLoading] = useState(Boolean(service));
+  const [loadError, setLoadError] = useState("");
+  const [reload, setReload] = useState(0);
+  const [notice, setNotice] = useState("");
+  const action = useServiceAction();
+  const unread = items.filter((item) => !item.read).length;
+  const filtered = filterNotifications(items, category);
+  useEffect(() => {
+    if (!service) {
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setLoadError("");
+    void (async () => {
+      try {
+        const response = validateNotifications(
+          await service.list(controller.signal),
+        );
+        if (!controller.signal.aborted) setItems(response);
+      } catch {
+        if (!controller.signal.aborted)
+          setLoadError(
+            "We couldn’t load your notifications. Please try again.",
+          );
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [service, reload]);
+  useEffect(() => {
+    if (!loading && !loadError) onUnreadChange(unread);
+  }, [unread, loading, loadError, onUnreadChange]);
+
+  function markRead(ids: string[], target?: NotificationTarget) {
+    if (!service || action.busy) return;
+    setNotice("");
+    void action.run(
+      async (signal) => {
+        if (ids.length)
+          requireAcknowledgement((await service.markRead(ids, signal))?.saved);
+      },
+      () => {
+        const next = markNotificationsRead(items, ids);
+        setItems(next);
+        // Navigation may unmount this page before its count effect can run.
+        onUnreadChange(next.filter((item) => !item.read).length);
+        if (target) {
+          const problem = onNavigate(target);
+          if (problem) action.setError(problem);
+        } else
+          setNotice(
+            ids.length > 1
+              ? "All notifications marked as read."
+              : "Notification marked as read.",
+          );
+      },
+    );
+  }
+  function dismiss(item: NetworkNotification) {
+    if (!service || action.busy) return;
+    setNotice("");
+    void action.run(
+      async (signal) => {
+        requireAcknowledgement((await service.dismiss(item.id, signal))?.saved);
+      },
+      () => {
+        setItems((current) => current.filter((entry) => entry.id !== item.id));
+        setNotice("Notification dismissed.");
+      },
+    );
+  }
+
+  return (
+    <NetworkPage title="Notifications" onBack={onBack}>
+      <p className="set-intro">
+        Stay updated with what's happening across your network.
+      </p>
+      <ChipGroup
+        label="Notification categories"
+        options={notificationCategories.map((value) => ({
+          value,
+          label: value,
+        }))}
+        selected={[category]}
+        onToggle={(next) => {
+          setCategory(next);
+          setNotice("");
+        }}
+      />
+      <div className="network-notification-toolbar">
+        <span aria-live="polite">
+          {loading ? "Loading updates…" : `${unread} unread`}
+        </span>
+        <Button
+          variant="ghost"
+          className="set-button--compact"
+          disabled={!unread || action.busy || loading || Boolean(loadError)}
+          onClick={() =>
+            markRead(items.filter((item) => !item.read).map((item) => item.id))
+          }
+        >
+          <Icon name="check" size={15} /> Mark All as Read
+        </Button>
+      </div>
+      {!service && (
+        <InlineMessage>
+          Live notifications are not connected yet. No activity has been
+          invented, and no read or dismiss actions will be saved until a
+          notification service is connected.
+        </InlineMessage>
+      )}
+      {loadError && (
+        <InlineMessage
+          tone="error"
+          action={
+            <Button
+              variant="ghost"
+              onClick={() => setReload((value) => value + 1)}
+            >
+              Try again
+            </Button>
+          }
+        >
+          {loadError}
+        </InlineMessage>
+      )}
+      {action.error && (
+        <InlineMessage tone="error">{action.error}</InlineMessage>
+      )}
+      <div className="set-visually-hidden" role="status">
+        {notice}
+      </div>
+      {loading ? (
+        <GlassPanel>
+          <div className="network-notification-loading" role="status">
+            <span className="set-spinner" aria-hidden /> Loading your
+            notifications…
+          </div>
+        </GlassPanel>
+      ) : (
+        !loadError &&
+        (filtered.length ? (
+          <div
+            className="network-notification-list"
+            aria-label={`${category} notifications`}
+            aria-busy={action.busy}
+          >
+            {filtered.map((item) => (
+              <NotificationCard
+                key={item.id}
+                item={item}
+                busy={action.busy}
+                onRead={() => markRead([item.id])}
+                onDismiss={() => dismiss(item)}
+                onOpen={() => markRead(item.read ? [] : [item.id], item.target)}
+              />
+            ))}
+          </div>
+        ) : (
+          <GlassPanel>
+            <EmptyState
+              icon="bell"
+              title={
+                category === "All"
+                  ? "You’re all caught up"
+                  : `No ${category.toLowerCase()} notifications`
+              }
+              description={
+                service
+                  ? "When there’s something new across your network, you’ll find it here."
+                  : "Your network updates will appear here once live notifications are connected."
+              }
+              action={
+                category !== "All" && (
+                  <Button variant="ghost" onClick={() => setCategory("All")}>
+                    View All Notifications
+                  </Button>
+                )
+              }
+            />
+          </GlassPanel>
+        ))
+      )}
+    </NetworkPage>
+  );
+}
+=== src/network/network.css ===
+/*
+ * New screens only. Reuse the existing MSGI controls, typefaces, radii and theme
+ * tokens; existing light/dark artwork and gradients are not redefined.
+ */
+.network-heading h1 {
+  font-size: 26px;
+  line-height: 1.25;
+}
+.network-heading h1:focus,
+.network-screen .topbar h1:focus {
+  outline: none;
+}
+.network-form > .set-message,
+.network-screen .content > .set-message {
+  margin-bottom: 20px;
+}
+.network-icon-action.set-button {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 10px;
+}
+.network-recovery .network-form > .set-button--ghost {
+  margin-top: 8px;
+}
+.network-password-rules {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 24px;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.network-password-rules li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.network-password-rules .is-met {
+  color: var(--ink);
+}
+.network-password-rules .is-met svg {
+  color: var(--link);
+}
+.network-support .set-field > textarea {
+  min-height: 220px;
+  resize: vertical;
+}
+.network-support .set-upload {
+  justify-content: flex-start;
+  text-align: left;
+}
+.network-support .set-attachment {
+  background: var(--glass-icon);
+}
+.network-screen .set-chips {
+  padding-bottom: 4px;
+}
+.network-notification-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.network-notification-list {
+  display: grid;
+  gap: 12px;
+}
+.network-notification {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 32px;
+  align-items: start;
+  gap: 10px;
+  padding: 16px 12px;
+  border-inline-start: 3px solid var(--glass-stroke);
+}
+.network-notification.is-unread {
+  border-inline-start-color: var(--gold);
+}
+.network-notification .network-icon-action {
+  min-width: 32px;
+  padding: 6px;
+  margin-top: -10px;
+}
+.network-notification__body {
+  min-width: 0;
+}
+.network-notification__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.network-read-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.network-read-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gold);
+}
+.network-notification__body > p {
+  margin-bottom: 8px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.network-notification__body strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+.network-notification__body > .network-notification__subject,
+.network-notification time {
+  color: var(--muted);
+  font-size: 11px;
+}
+.network-notification__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 8px;
+}
+.network-notification__actions .set-button {
+  padding-inline: 0;
+  text-align: left;
+  font-size: 11px;
+}
+.network-notification-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 180px;
+  color: var(--muted);
+  font-size: 13px;
+}
+[data-theme="dark"] .network-form .set-button--primary {
+  background: var(--gradient-6);
+}
+[data-theme="dark"] .network-screen .set-chips button.active {
+  color: var(--dark-on-light);
+  background: var(--gradient-3);
+}
+[data-theme="dark"] .network-notification__avatar .frosted-icon {
+  color: var(--dark-on-light);
+  background: var(--gradient-5);
+}
+[data-theme="dark"] .network-support .set-upload {
+  color: var(--dark-text);
+  background: var(--dark-elevated);
+  border-color: var(--dark-border);
+}
+[data-theme="dark"] .network-form .set-message--error,
+[data-theme="dark"] .network-screen .set-message--error {
+  color: var(--danger-strong);
+  border-color: var(--danger);
+}
